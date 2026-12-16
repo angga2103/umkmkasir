@@ -1,0 +1,38 @@
+name: umkm_kasir
+description: "Kasir UMKM Cepat - Aplikasi POS Mobile-First Offline untuk Warung & Toko Kecil"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  sqflite: ^2.4.2
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  intl: ^0.20.2
+  uuid: ^4.5.1
+  provider: ^6.1.5
+  fl_chart: ^0.70.2
+  print_bluetooth_thermal: ^1.2.5
+  esc_pos_utils_plus: ^2.0.4
+  image: ^4.3.0
+  image_picker: ^1.1.2
+  mobile_scanner: ^6.0.11
+  qr_flutter: ^4.1.0
+  qr: ^3.0.2
+  share_plus: ^10.1.4
+  file_picker: ^8.3.7
+  url_launcher: ^6.3.1
+  permission_handler: ^11.4.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
