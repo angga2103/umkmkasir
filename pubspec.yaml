@@ -24,10 +24,10 @@ dependencies:
   mobile_scanner: ^6.0.11
   qr_flutter: ^4.1.0
   qr: ^3.0.2
-  share_plus: ^10.1.4
-  file_picker: ^8.3.7
+  share_plus: ^13.3.1
+  file_picker: ^13.4.1
   url_launcher: ^6.3.1
-  permission_handler: ^11.4.0
+  permission_handler: ^13.0.2
 
 dev_dependencies:
   flutter_test:

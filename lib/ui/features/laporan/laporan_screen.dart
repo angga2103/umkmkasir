@@ -84,8 +84,12 @@ class _LaporanScreenState extends State<LaporanScreen>
   Future<void> _shareBackupJson(AppState state) async {
     try {
       final file = await state.backupRepo.exportFullJsonBackup();
-      await Share.shareXFiles([XFile(file.path)],
-          text: 'Backup Database Kasir UMKM');
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          text: 'Backup Database Kasir UMKM',
+        ),
+      );
     } catch (e) {
       if (mounted) SnackbarHelper.showError(context, 'Gagal export backup');
     }
@@ -97,7 +101,12 @@ class _LaporanScreenState extends State<LaporanScreen>
     String prefix,
   ) async {
     final file = await state.backupRepo.exportTransactionsCsv(txs, prefix);
-    await Share.shareXFiles([XFile(file.path)], text: 'Laporan Transaksi CSV');
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path)],
+        text: 'Laporan Transaksi CSV',
+      ),
+    );
   }
 
   Future<void> _addCostDialog(AppState state) async {
@@ -501,8 +510,12 @@ class _LaporanScreenState extends State<LaporanScreen>
                           onPressed: () async {
                             final file = await state.backupRepo
                                 .exportDebtsCsv(_allDebts);
-                            await Share.shareXFiles([XFile(file.path)],
-                                text: 'Laporan Hutang CSV');
+                            await SharePlus.instance.share(
+                              ShareParams(
+                                files: [XFile(file.path)],
+                                text: 'Laporan Hutang CSV',
+                              ),
+                            );
                           },
                           icon: const Icon(Icons.share_outlined, size: 16),
                           label: const Text('Export CSV'),

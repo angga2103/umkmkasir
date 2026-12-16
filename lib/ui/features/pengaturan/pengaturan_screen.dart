@@ -178,11 +178,11 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
   }
 
   Future<void> _restoreFromFile(AppState state) async {
-    final result = await FilePicker.platform.pickFiles(
+    final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['json'],
     );
-    if (result == null || result.files.single.path == null || !mounted) return;
+    if (picked == null || picked.path == null || !mounted) return;
 
     final ok = await showConfirmDialog(
       context,
@@ -194,7 +194,7 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
     if (!ok) return;
 
     try {
-      final content = await File(result.files.single.path!).readAsString();
+      final content = await File(picked.path!).readAsString();
       await state.backupRepo.restoreFromJsonString(content);
       await state.reloadSettings();
       state.notifyDataChanged();
@@ -504,8 +504,12 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
                   onTap: () async {
                     final file =
                         await state.backupRepo.exportFullJsonBackup();
-                    await Share.shareXFiles([XFile(file.path)],
-                        text: 'Backup Kasir UMKM');
+                    await SharePlus.instance.share(
+                      ShareParams(
+                        files: [XFile(file.path)],
+                        text: 'Backup Kasir UMKM',
+                      ),
+                    );
                   },
                 ),
                 const Divider(height: 1),
