@@ -124,6 +124,7 @@ class TransactionRepository {
     int taxPercent = 0,
     int? cashReceived,
     Customer? customer,
+    String? customerNameOverride,
     String? dueDate,
     String? notes,
     bool allowOverDebtLimit = false,
@@ -228,6 +229,12 @@ class TransactionRepository {
           ? (cashReceived ?? 0) - totals.total
           : null;
 
+      final resolvedCustomerName = customer?.name ??
+          (customerNameOverride != null &&
+                  customerNameOverride.trim().isNotEmpty
+              ? customerNameOverride.trim()
+              : null);
+
       final record = TransactionRecord(
         id: txId,
         date: nowIso,
@@ -242,7 +249,7 @@ class TransactionRepository {
             paymentMethod == PaymentMethod.cash ? cashReceived : null,
         changeAmount: changeAmount,
         customerId: customer?.id,
-        customerName: customer?.name,
+        customerName: resolvedCustomerName,
         customerPhone: customer?.phone,
         type: TransactionType.sale,
         status: 'completed',

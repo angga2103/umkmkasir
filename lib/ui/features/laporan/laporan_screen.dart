@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -9,6 +11,7 @@ import '../../../domain/models/operational_cost.dart';
 import '../../../domain/models/product.dart';
 import '../../../domain/models/transaction.dart';
 import '../../../domain/services/report_calculator.dart';
+import '../../../domain/services/report_search.dart';
 import '../../core/app_state.dart';
 import '../../core/widgets/empty_state.dart';
 import 'widgets/transaction_detail_sheet.dart';
@@ -23,6 +26,10 @@ class LaporanScreen extends StatefulWidget {
 class _LaporanScreenState extends State<LaporanScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabCtrl;
+  final TextEditingController _searchCtrl = TextEditingController();
+  Timer? _debounce;
+  String _searchQuery = '';
+
   bool _loading = true;
   int _lastRevision = -1;
 
@@ -37,6 +44,9 @@ class _LaporanScreenState extends State<LaporanScreen>
   void initState() {
     super.initState();
     _tabCtrl = TabController(length: 4, vsync: this);
+    _tabCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -51,6 +61,8 @@ class _LaporanScreenState extends State<LaporanScreen>
 
   @override
   void dispose() {
+    _debounce?.cancel();
+    _searchCtrl.dispose();
     _tabCtrl.dispose();
     super.dispose();
   }
@@ -60,39 +72,46 @@ class _LaporanScreenState extends State<LaporanScreen>
     final todayKey = AppFormatters.localDayKey(now);
     final monthPrefix = todayKey.substring(0, 7);
 
-    final [todayT, monthT, allT, debts, prods, costs] = await Future.wait([
-      state.transactionRepo.getTransactions(localDate: todayKey),
-      state.transactionRepo.getTransactionsByLocalDatePrefix(monthPrefix),
-      state.transactionRepo.getTransactions(),
-      state.debtRepo.getDebts(),
-      state.productRepo.getProducts(),
-      state.reportRepo.getCosts(localDatePrefix: monthPrefix),
-    ]);
+    final todayFuture =
+        state.transactionRepo.getTransactions(localDate: todayKey);
+    final monthFuture =
+        state.transactionRepo.getTransactionsByLocalDatePrefix(monthPrefix);
+    final allFuture = state.transactionRepo.getTransactions();
+    final debtsFuture = state.debtRepo.getDebts();
+    final prodsFuture = state.productRepo.getProducts();
+    final costsFuture =
+        state.reportRepo.getCosts(localDatePrefix: monthPrefix);
+
+    final List<TransactionRecord> todayT = await todayFuture;
+    final List<TransactionRecord> monthT = await monthFuture;
+    final List<TransactionRecord> allT = await allFuture;
+    final List<DebtRecord> debts = await debtsFuture;
+    final List<Product> prods = await prodsFuture;
+    final List<OperationalCost> costs = await costsFuture;
 
     if (!mounted) return;
     setState(() {
-      _todayTxs = todayT as List<TransactionRecord>;
-      _monthTxs = monthT as List<TransactionRecord>;
-      _allTxs = allT as List<TransactionRecord>;
-      _allDebts = debts as List<DebtRecord>;
-      _products = prods as List<Product>;
-      _monthCosts = costs as List<OperationalCost>;
+      _todayTxs = todayT;
+      _monthTxs = monthT;
+      _allTxs = allT;
+      _allDebts = debts;
+      _products = prods;
+      _monthCosts = costs;
       _loading = false;
     });
   }
 
-  Future<void> _shareBackupJson(AppState state) async {
-    try {
-      final file = await state.backupRepo.exportFullJsonBackup();
-      await SharePlus.instance.share(
-        ShareParams(
-          files: [XFile(file.path)],
-          text: 'Backup Database Kasir UMKM',
-        ),
-      );
-    } catch (e) {
-      if (mounted) SnackbarHelper.showError(context, 'Gagal export backup');
-    }
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 200), () {
+      if (mounted) setState(() => _searchQuery = value.trim());
+    });
+  }
+
+  void _clearSearch() {
+    _debounce?.cancel();
+    _searchCtrl.clear();
+    setState(() => _searchQuery = '');
   }
 
   Future<void> _shareTransactionsCsv(
@@ -121,8 +140,8 @@ class _LaporanScreenState extends State<LaporanScreen>
           children: [
             TextField(
               controller: descCtrl,
-              decoration:
-                  const InputDecoration(labelText: 'Deskripsi (Listrik, Sewa, dll)'),
+              decoration: const InputDecoration(
+                  labelText: 'Deskripsi (Listrik, Sewa, dll)'),
             ),
             const SizedBox(height: 10),
             TextField(
@@ -165,6 +184,12 @@ class _LaporanScreenState extends State<LaporanScreen>
     final state = context.watch<AppState>();
     final theme = Theme.of(context);
 
+    final filteredTodayTxs =
+        ReportSearch.filterTransactions(_todayTxs, _searchQuery);
+    final filteredMonthTxs =
+        ReportSearch.filterTransactions(_monthTxs, _searchQuery);
+    final filteredAllDebts = ReportSearch.filterDebts(_allDebts, _searchQuery);
+
     final todaySummary = ReportCalculator.summarize(
       transactions: _todayTxs,
       products: _products,
@@ -175,30 +200,58 @@ class _LaporanScreenState extends State<LaporanScreen>
       products: _products,
       costs: _monthCosts,
     );
-    final paymentStats = ReportCalculator.paymentBreakdown(_monthTxs);
-    final topProducts = ReportCalculator.topProducts(_allTxs, limit: 8);
-    final activeDebts = _allDebts.where((d) => d.isActive).toList();
+    final paymentStats = ReportCalculator.paymentBreakdown(filteredMonthTxs);
+    final topProducts = ReportSearch.filterTopProducts(
+      ReportCalculator.topProducts(_allTxs, limit: 20),
+      _searchQuery,
+    );
+    final activeDebts = filteredAllDebts.where((d) => d.isActive).toList();
     final totalActiveDebt =
         activeDebts.fold<int>(0, (s, d) => s + d.remainingAmount);
+
+    final searchHint = switch (_tabCtrl.index) {
+      0 || 1 => 'Cari invoice, nama pelanggan, atau produk...',
+      2 => 'Cari nama pelanggan, invoice, atau status hutang...',
+      _ => 'Cari nama produk terlaris...',
+    };
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Laporan'),
-        actions: [
-          TextButton.icon(
-            onPressed: () => _shareBackupJson(state),
-            icon: const Icon(Icons.download_outlined, size: 18),
-            label: const Text('Backup'),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(106),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: _onSearchChanged,
+                  decoration: InputDecoration(
+                    hintText: searchHint,
+                    isDense: true,
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _searchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            tooltip: 'Hapus pencarian',
+                            onPressed: _clearSearch,
+                          )
+                        : null,
+                  ),
+                ),
+              ),
+              TabBar(
+                controller: _tabCtrl,
+                tabs: const [
+                  Tab(text: 'Harian'),
+                  Tab(text: 'Bulanan'),
+                  Tab(text: 'Hutang'),
+                  Tab(text: 'Produk'),
+                ],
+              ),
+            ],
           ),
-        ],
-        bottom: TabBar(
-          controller: _tabCtrl,
-          tabs: const [
-            Tab(text: 'Harian'),
-            Tab(text: 'Bulanan'),
-            Tab(text: 'Hutang'),
-            Tab(text: 'Produk'),
-          ],
         ),
       ),
       body: _loading
@@ -220,7 +273,7 @@ class _LaporanScreenState extends State<LaporanScreen>
                         OutlinedButton.icon(
                           onPressed: () => _shareTransactionsCsv(
                             state,
-                            _todayTxs,
+                            filteredTodayTxs,
                             'transaksi-harian',
                           ),
                           icon: const Icon(Icons.share_outlined, size: 16),
@@ -251,80 +304,39 @@ class _LaporanScreenState extends State<LaporanScreen>
                         ),
                       ],
                     ),
+                    if (_searchQuery.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        'Hasil pencarian "$_searchQuery": ${filteredTodayTxs.length} transaksi',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: theme.colorScheme.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
-                    if (_todayTxs.isEmpty)
-                      const EmptyState(
+                    if (filteredTodayTxs.isEmpty)
+                      EmptyState(
                         icon: Icons.receipt_long_outlined,
-                        title: 'Belum ada transaksi hari ini',
+                        title: _searchQuery.isEmpty
+                            ? 'Belum ada transaksi hari ini'
+                            : 'Tidak ada transaksi yang cocok',
                       )
                     else
-                      ..._todayTxs.map(
-                        (tx) => Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Card(
-                            child: ListTile(
-                              onTap: () {
-                                showModalBottomSheet<void>(
-                                  context: context,
-                                  isScrollControlled: true,
-                                  showDragHandle: true,
-                                  builder: (_) => TransactionDetailSheet(
-                                    transaction: tx,
-                                    appState: state,
-                                  ),
-                                );
-                              },
-                              title: Row(
-                                children: [
-                                  Text(
-                                    AppFormatters.generateInvoiceNumber(tx.id),
-                                    style: const TextStyle(
-                                      fontFamily: 'monospace',
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    tx.paymentMethod.label,
-                                    style: theme.textTheme.labelSmall,
-                                  ),
-                                  if (tx.isReturn) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 6, vertical: 1),
-                                      decoration: BoxDecoration(
-                                        color: Colors.red.withValues(alpha: 0.15),
-                                        borderRadius: BorderRadius.circular(5),
-                                      ),
-                                      child: const Text(
-                                        'RETUR',
-                                        style: TextStyle(
-                                          color: Colors.red,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
+                      ...filteredTodayTxs.map(
+                        (tx) => _TransactionListCard(
+                          tx: tx,
+                          onTap: () {
+                            showModalBottomSheet<void>(
+                              context: context,
+                              isScrollControlled: true,
+                              showDragHandle: true,
+                              builder: (_) => TransactionDetailSheet(
+                                transaction: tx,
+                                appState: state,
                               ),
-                              subtitle: Text(
-                                '${AppFormatters.dateTimeShortFromIso(tx.date)} • '
-                                '${tx.items.map((i) => '${i.productName}(${i.quantity})').join(', ')}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              trailing: Text(
-                                AppFormatters.rupiah(tx.total),
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  color: tx.isReturn ? Colors.red : null,
-                                ),
-                              ),
-                            ),
-                          ),
+                            );
+                          },
                         ),
                       ),
                   ],
@@ -346,7 +358,7 @@ class _LaporanScreenState extends State<LaporanScreen>
                         OutlinedButton.icon(
                           onPressed: () => _shareTransactionsCsv(
                             state,
-                            _monthTxs,
+                            filteredMonthTxs,
                             'transaksi-bulanan',
                           ),
                           icon: const Icon(Icons.share_outlined, size: 16),
@@ -445,8 +457,8 @@ class _LaporanScreenState extends State<LaporanScreen>
                           child: ListTile(
                             dense: true,
                             title: Text(c.description),
-                            subtitle: Text(
-                                AppFormatters.dateShortFromIso(c.date)),
+                            subtitle:
+                                Text(AppFormatters.dateShortFromIso(c.date)),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
@@ -491,6 +503,32 @@ class _LaporanScreenState extends State<LaporanScreen>
                         ),
                       ),
                     ),
+                    if (_searchQuery.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        'Transaksi Bulan Ini Cocok (${filteredMonthTxs.length})',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      ...filteredMonthTxs.map(
+                        (tx) => _TransactionListCard(
+                          tx: tx,
+                          onTap: () {
+                            showModalBottomSheet<void>(
+                              context: context,
+                              isScrollControlled: true,
+                              showDragHandle: true,
+                              builder: (_) => TransactionDetailSheet(
+                                transaction: tx,
+                                appState: state,
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   ],
                 ),
 
@@ -509,7 +547,7 @@ class _LaporanScreenState extends State<LaporanScreen>
                         OutlinedButton.icon(
                           onPressed: () async {
                             final file = await state.backupRepo
-                                .exportDebtsCsv(_allDebts);
+                                .exportDebtsCsv(filteredAllDebts);
                             await SharePlus.instance.share(
                               ShareParams(
                                 files: [XFile(file.path)],
@@ -523,26 +561,35 @@ class _LaporanScreenState extends State<LaporanScreen>
                       ],
                     ),
                     const SizedBox(height: 10),
-                    ...activeDebts.map(
-                      (d) => Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Card(
-                          child: ListTile(
-                            title: Text(d.customerName,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w700)),
-                            subtitle: Text(
-                              'Sisa: ${AppFormatters.rupiah(d.remainingAmount)} '
-                              'dari ${AppFormatters.rupiah(d.amount)}',
-                            ),
-                            trailing: Chip(
-                              label: Text(d.status.label,
-                                  style: const TextStyle(fontSize: 11)),
+                    if (activeDebts.isEmpty)
+                      EmptyState(
+                        icon: Icons.credit_card_off_outlined,
+                        title: _searchQuery.isEmpty
+                            ? 'Tidak ada hutang aktif'
+                            : 'Tidak ada hutang yang cocok',
+                      )
+                    else
+                      ...activeDebts.map(
+                        (d) => Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Card(
+                            child: ListTile(
+                              title: Text(d.customerName,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700)),
+                              subtitle: Text(
+                                'Sisa: ${AppFormatters.rupiah(d.remainingAmount)} '
+                                'dari ${AppFormatters.rupiah(d.amount)}'
+                                '${d.transactionId != null ? ' • ${AppFormatters.generateInvoiceNumber(d.transactionId!)}' : ''}',
+                              ),
+                              trailing: Chip(
+                                label: Text(d.status.label,
+                                    style: const TextStyle(fontSize: 11)),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
                   ],
                 ),
 
@@ -556,9 +603,11 @@ class _LaporanScreenState extends State<LaporanScreen>
                     ),
                     const SizedBox(height: 8),
                     if (topProducts.isEmpty)
-                      const EmptyState(
+                      EmptyState(
                         icon: Icons.bar_chart,
-                        title: 'Belum ada data penjualan',
+                        title: _searchQuery.isEmpty
+                            ? 'Belum ada data penjualan'
+                            : 'Produk tidak ditemukan',
                       )
                     else
                       ...topProducts.asMap().entries.map(
@@ -589,6 +638,98 @@ class _LaporanScreenState extends State<LaporanScreen>
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _TransactionListCard extends StatelessWidget {
+  const _TransactionListCard({required this.tx, required this.onTap});
+
+  final TransactionRecord tx;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Card(
+        child: ListTile(
+          onTap: onTap,
+          title: Row(
+            children: [
+              Text(
+                AppFormatters.generateInvoiceNumber(tx.id),
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                tx.paymentMethod.label,
+                style: theme.textTheme.labelSmall,
+              ),
+              if (tx.customerName != null && tx.customerName!.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      tx.customerName!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              if (tx.isReturn) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: Colors.red.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: const Text(
+                    'RETUR',
+                    style: TextStyle(
+                      color: Colors.red,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          subtitle: Text(
+            '${AppFormatters.dateTimeShortFromIso(tx.date)} • '
+            '${tx.items.map((i) => '${i.productName}(${i.quantity})').join(', ')}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: Text(
+            AppFormatters.rupiah(tx.total),
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: tx.isReturn ? Colors.red : null,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -8,10 +8,14 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../core/utils/formatters.dart';
 import '../../../core/utils/snackbar_helper.dart';
 import '../../../domain/models/app_settings.dart';
+import '../../../domain/models/user_account.dart';
+import '../../../services/security/backup_crypto_service.dart';
 import '../../core/app_state.dart';
 import '../../core/widgets/confirm_dialog.dart';
+import '../tentang/tentang_aplikasi_screen.dart';
 
 class PengaturanScreen extends StatefulWidget {
   const PengaturanScreen({super.key});
@@ -31,6 +35,7 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
   late TextEditingController _taxCtrl;
   bool _saving = false;
   bool _printerBusy = false;
+  bool _cryptoBusy = false;
 
   @override
   void initState() {
@@ -177,7 +182,383 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
     }
   }
 
-  Future<void> _restoreFromFile(AppState state) async {
+  Future<bool> _ensureAdminVerified(AppState state) async {
+    if (!state.isAdmin) {
+      SnackbarHelper.showError(
+        context,
+        'Akses ditolak: fitur ini khusus Admin.',
+      );
+      return false;
+    }
+
+    final admin = await state.authRepo.getAdminUser();
+    if (admin == null) return false;
+
+    if (!admin.hasPasswordConfigured) {
+      if (!mounted) return false;
+      final created = await _showSetAdminPasswordDialog(state);
+      return created;
+    }
+
+    if (!mounted) return false;
+    final passCtrl = TextEditingController();
+    final verified = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Autentikasi Admin'),
+        content: TextField(
+          controller: passCtrl,
+          obscureText: true,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Password Admin'),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final ok = await state.authRepo.verifyAdminPassword(passCtrl.text);
+              if (!ctx.mounted) return;
+              if (!ok) {
+                SnackbarHelper.showError(ctx, 'Password Admin salah');
+                return;
+              }
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('Verifikasi'),
+          ),
+        ],
+      ),
+    );
+    passCtrl.dispose();
+    return verified == true;
+  }
+
+  Future<bool> _showSetAdminPasswordDialog(AppState state) async {
+    final p1 = TextEditingController();
+    final p2 = TextEditingController();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Atur Password Admin'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Password Admin melindungi hak akses backup, restore, dan reset data.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: p1,
+              obscureText: true,
+              decoration:
+                  const InputDecoration(labelText: 'Password Baru (min 6 karakter)'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: p2,
+              obscureText: true,
+              decoration:
+                  const InputDecoration(labelText: 'Ulangi Password Baru'),
+            ),
+          ],
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              if (p1.text.trim().length < 6) {
+                SnackbarHelper.showError(ctx, 'Minimal 6 karakter');
+                return;
+              }
+              if (p1.text != p2.text) {
+                SnackbarHelper.showError(ctx, 'Konfirmasi password tidak cocok');
+                return;
+              }
+              await state.authRepo.setAdminPassword(p1.text);
+              if (ctx.mounted) Navigator.pop(ctx, true);
+            },
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+    p1.dispose();
+    p2.dispose();
+    if (saved == true && mounted) {
+      SnackbarHelper.showSuccess(context, 'Password Admin disimpan');
+    }
+    return saved == true;
+  }
+
+  Future<void> _switchRoleDialog(AppState state) async {
+    final users = await state.authRepo.getUsers();
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text(
+                'Pilih Peran Pengguna',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+            ),
+            ...users.map(
+              (u) => ListTile(
+                leading: Icon(
+                  u.role == UserRole.admin
+                      ? Icons.admin_panel_settings
+                      : Icons.badge_outlined,
+                ),
+                title: Text(u.displayName),
+                subtitle: Text(u.role.label),
+                trailing: state.activeUser.id == u.id
+                    ? const Icon(Icons.check_circle, color: Colors.green)
+                    : null,
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  String? adminPass;
+                  if (u.role == UserRole.admin && u.hasPasswordConfigured) {
+                    final ctrl = TextEditingController();
+                    adminPass = await showDialog<String>(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        title: const Text('Masukkan Password Admin'),
+                        content: TextField(
+                          controller: ctrl,
+                          obscureText: true,
+                          autofocus: true,
+                          decoration:
+                              const InputDecoration(labelText: 'Password Admin'),
+                        ),
+                        actions: [
+                          OutlinedButton(
+                            onPressed: () => Navigator.pop(dCtx),
+                            child: const Text('Batal'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(dCtx, ctrl.text),
+                            child: const Text('Masuk'),
+                          ),
+                        ],
+                      ),
+                    );
+                    ctrl.dispose();
+                    if (adminPass == null) return;
+                  }
+                  try {
+                    await state.switchUserRole(
+                      targetUserId: u.id,
+                      adminPassword: adminPass,
+                    );
+                    if (mounted) {
+                      SnackbarHelper.showSuccess(
+                        context,
+                        'Aktif sebagai ${u.displayName}',
+                      );
+                    }
+                  } catch (e) {
+                    if (mounted) {
+                      SnackbarHelper.showError(
+                        context,
+                        e.toString().replaceFirst('Bad state: ', ''),
+                      );
+                    }
+                  }
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _exportEncryptedBackup(AppState state) async {
+    if (!await _ensureAdminVerified(state)) return;
+    if (!mounted) return;
+
+    final p1 = TextEditingController();
+    final p2 = TextEditingController();
+    final passphrase = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Passphrase Backup Terenkripsi'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'File .kbackup dienkripsi dengan AES-256-GCM + PBKDF2-HMAC-SHA256. '
+              'Jangan gunakan PIN pendek; minimal 8 karakter.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: p1,
+              obscureText: true,
+              decoration:
+                  const InputDecoration(labelText: 'Passphrase (min 8 karakter)'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: p2,
+              obscureText: true,
+              decoration:
+                  const InputDecoration(labelText: 'Konfirmasi Passphrase'),
+            ),
+          ],
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (p1.text.trim().length < 8) {
+                SnackbarHelper.showError(ctx, 'Passphrase minimal 8 karakter');
+                return;
+              }
+              if (p1.text != p2.text) {
+                SnackbarHelper.showError(ctx, 'Passphrase tidak cocok');
+                return;
+              }
+              Navigator.pop(ctx, p1.text);
+            },
+            child: const Text('Enkripsi & Ekspor'),
+          ),
+        ],
+      ),
+    );
+    p1.dispose();
+    p2.dispose();
+    if (passphrase == null || !mounted) return;
+
+    setState(() => _cryptoBusy = true);
+    try {
+      final file = await state.backupRepo.exportEncryptedBackup(
+        actor: state.activeUser,
+        passphrase: passphrase,
+      );
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          text: 'Backup Terenkripsi Kasir UMKM (.kbackup)',
+        ),
+      );
+      if (mounted) {
+        SnackbarHelper.showSuccess(
+          context,
+          'Backup terenkripsi dibuat: ${p.basename(file.path)}',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        SnackbarHelper.showError(context, '$e');
+      }
+    } finally {
+      if (mounted) setState(() => _cryptoBusy = false);
+    }
+  }
+
+  Future<void> _restoreEncryptedBackup(AppState state) async {
+    if (!await _ensureAdminVerified(state)) return;
+
+    final picked = await FilePicker.pickFile(type: FileType.any);
+    if (picked == null || picked.path == null || !mounted) return;
+
+    final bytes = await File(picked.path!).readAsBytes();
+    BackupHeader header;
+    try {
+      header = BackupCryptoService.inspectHeader(bytes);
+    } catch (e) {
+      if (mounted) {
+        SnackbarHelper.showError(context, '$e');
+      }
+      return;
+    }
+
+    if (!mounted) return;
+    final passCtrl = TextEditingController();
+    final passphrase = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restore Backup Terenkripsi'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Format: ${header.algorithm} (DB v${header.dbVersion})\n'
+              'Dibuat: ${AppFormatters.dateTimeShortFromIso(header.createdAt)}\n'
+              'Snapshot keamanan database saat ini akan disimpan otomatis sebelum restore.',
+              style: const TextStyle(fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: passCtrl,
+              obscureText: true,
+              autofocus: true,
+              decoration:
+                  const InputDecoration(labelText: 'Masukkan Passphrase Backup'),
+            ),
+          ],
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, passCtrl.text),
+            child: const Text('Dekripsi & Restore'),
+          ),
+        ],
+      ),
+    );
+    passCtrl.dispose();
+    if (passphrase == null || passphrase.isEmpty || !mounted) return;
+
+    setState(() => _cryptoBusy = true);
+    try {
+      final summary = await state.backupRepo.restoreEncryptedBackup(
+        actor: state.activeUser,
+        fileBytes: bytes,
+        passphrase: passphrase,
+      );
+      await state.reloadSettings();
+      state.notifyDataChanged();
+      if (mounted) {
+        SnackbarHelper.showSuccess(
+          context,
+          'Restore sukses (${summary.transactionsCount} transaksi, ${summary.productsCount} produk)',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        SnackbarHelper.showError(context, '$e');
+      }
+    } finally {
+      if (mounted) setState(() => _cryptoBusy = false);
+    }
+  }
+
+  Future<void> _importLegacyJson(AppState state) async {
+    if (!await _ensureAdminVerified(state)) return;
+
     final picked = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['json'],
@@ -186,29 +567,131 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
 
     final ok = await showConfirmDialog(
       context,
-      title: 'Restore Data?',
+      title: 'Impor Backup JSON Lama?',
       message:
-          'Restore akan menimpa semua data saat ini dengan isi file backup. Lanjutkan?',
-      confirmLabel: 'Restore',
+          'Format JSON lama tidak terenkripsi. Aplikasi akan membuat snapshot pengaman terlebih dahulu sebelum mengimpor data.',
+      confirmLabel: 'Impor JSON',
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
 
+    final snapPassCtrl = TextEditingController();
+    final snapPass = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Passphrase Snapshot Pengaman'),
+        content: TextField(
+          controller: snapPassCtrl,
+          obscureText: true,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Passphrase Snapshot (min 8 karakter)',
+          ),
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (snapPassCtrl.text.trim().length < 8) {
+                SnackbarHelper.showError(ctx, 'Minimal 8 karakter');
+                return;
+              }
+              Navigator.pop(ctx, snapPassCtrl.text);
+            },
+            child: const Text('Lanjut Impor'),
+          ),
+        ],
+      ),
+    );
+    snapPassCtrl.dispose();
+    if (snapPass == null || !mounted) return;
+
+    setState(() => _cryptoBusy = true);
     try {
       final content = await File(picked.path!).readAsString();
-      await state.backupRepo.restoreFromJsonString(content);
+      final summary = await state.backupRepo.restoreLegacyJsonBackup(
+        actor: state.activeUser,
+        jsonContent: content,
+        safetySnapshotPassphrase: snapPass,
+      );
       await state.reloadSettings();
       state.notifyDataChanged();
       if (mounted) {
-        SnackbarHelper.showSuccess(context, 'Data berhasil dipulihkan!');
+        final createNow = await showConfirmDialog(
+          context,
+          title: 'Impor Berhasil (${summary.transactionsCount} transaksi)',
+          message:
+              'Disarankan segera membuat ulang backup dalam format terenkripsi (.kbackup). Buat sekarang?',
+          confirmLabel: 'Buat .kbackup',
+          isDestructive: false,
+        );
+        if (createNow && mounted) {
+          await _exportEncryptedBackup(state);
+        }
       }
     } catch (e) {
-      if (mounted) {
-        SnackbarHelper.showError(context, 'File backup tidak valid: $e');
-      }
+      if (mounted) SnackbarHelper.showError(context, 'Gagal impor JSON: $e');
+    } finally {
+      if (mounted) setState(() => _cryptoBusy = false);
     }
   }
 
+  Future<void> _showAuditLogs(AppState state) async {
+    final logs = await state.authRepo.getAuditLogs(limit: 40);
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.7,
+          child: Column(
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Log Audit Keamanan',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: logs.isEmpty
+                    ? const Center(child: Text('Belum ada aktivitas tercatat'))
+                    : ListView.separated(
+                        padding: const EdgeInsets.all(12),
+                        itemCount: logs.length,
+                        separatorBuilder: (_, idx) => const Divider(height: 1),
+                        itemBuilder: (_, idx) {
+                          final l = logs[idx];
+                          return ListTile(
+                            dense: true,
+                            leading: Icon(
+                              l.success ? Icons.verified_user : Icons.gpp_bad,
+                              color: l.success ? Colors.green : Colors.red,
+                            ),
+                            title: Text('${l.action} • ${l.actorName}'),
+                            subtitle: Text(
+                              '${AppFormatters.dateTimeShortFromIso(l.timestamp)}\n${l.details}',
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _resetAllData(AppState state) async {
+    if (!await _ensureAdminVerified(state)) return;
+    if (!mounted) return;
+
     final ok = await showConfirmDialog(
       context,
       title: 'Hapus Semua Data?',
@@ -218,7 +701,7 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
     );
     if (!ok) return;
 
-    await state.backupRepo.clearAllBusinessData();
+    await state.backupRepo.clearAllBusinessData(actor: state.activeUser);
     state.notifyDataChanged();
     if (mounted) {
       SnackbarHelper.showSuccess(context, 'Semua data bisnis berhasil dihapus');
@@ -230,6 +713,7 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
     final state = context.watch<AppState>();
     final settings = state.settings;
     final printer = state.printerService;
+    final isAdmin = state.isAdmin;
 
     return Scaffold(
       appBar: AppBar(
@@ -248,6 +732,46 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
+          _SectionTitle(Icons.security_outlined, 'Akses Pengguna & Keamanan'),
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: Icon(
+                    isAdmin
+                        ? Icons.admin_panel_settings
+                        : Icons.badge_outlined,
+                    color: isAdmin ? Colors.green : Colors.orange,
+                  ),
+                  title: Text('Aktif: ${state.activeUser.displayName}'),
+                  subtitle: Text(state.activeUser.role.label),
+                  trailing: OutlinedButton(
+                    onPressed: () => _switchRoleDialog(state),
+                    child: const Text('Ganti Peran'),
+                  ),
+                ),
+                if (isAdmin) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.password_outlined),
+                    title: const Text('Atur / Ubah Password Admin'),
+                    subtitle: const Text(
+                        'Melindungi akses backup, restore & reset data'),
+                    onTap: () => _showSetAdminPasswordDialog(state),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.history_edu_outlined),
+                    title: const Text('Log Audit Keamanan'),
+                    subtitle: const Text(
+                        'Riwayat backup, restore & percobaan autentikasi'),
+                    onTap: () => _showAuditLogs(state),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
           _SectionTitle(Icons.storefront_outlined, 'Info Toko & Struk'),
           Card(
             child: Padding(
@@ -492,44 +1016,84 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          _SectionTitle(Icons.backup_outlined, 'Backup & Data'),
+          _SectionTitle(Icons.enhanced_encryption_outlined,
+              'Backup Terenkripsi (.kbackup)'),
           Card(
-            child: Column(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.upload_file_outlined),
-                  title: const Text('Export Backup JSON Lengkap'),
-                  subtitle:
-                      const Text('Simpan / bagikan semua data ke WhatsApp/Drive'),
-                  onTap: () async {
-                    final file =
-                        await state.backupRepo.exportFullJsonBackup();
-                    await SharePlus.instance.share(
-                      ShareParams(
-                        files: [XFile(file.path)],
-                        text: 'Backup Kasir UMKM',
+            child: !isAdmin
+                ? const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        Icon(Icons.lock_outline, color: Colors.orange),
+                        SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            'Khusus Admin: Karyawan kasir tidak memiliki otorisasi membuat backup, restore, atau mereset database.',
+                            style: TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : Column(
+                    children: [
+                      if (_cryptoBusy) const LinearProgressIndicator(),
+                      ListTile(
+                        leading: const Icon(Icons.lock_outlined),
+                        title: const Text('Buat Backup Terenkripsi (.kbackup)'),
+                        subtitle: const Text(
+                            'AES-256-GCM + PBKDF2-SHA256, aman dari manipulasi'),
+                        onTap: _cryptoBusy
+                            ? null
+                            : () => _exportEncryptedBackup(state),
                       ),
-                    );
-                  },
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.restore_outlined),
-                  title: const Text('Restore dari File JSON'),
-                  subtitle: const Text(
-                      'Mendukung backup APK maupun backup PWA Termux'),
-                  onTap: () => _restoreFromFile(state),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: const Icon(Icons.delete_forever_outlined,
-                      color: Colors.red),
-                  title: const Text('Hapus Semua Data',
-                      style: TextStyle(color: Colors.red)),
-                  subtitle: const Text('Reset seluruh data transaksi & produk'),
-                  onTap: () => _resetAllData(state),
-                ),
-              ],
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.restore_outlined),
+                        title: const Text('Restore dari File .kbackup'),
+                        subtitle: const Text(
+                            'Verifikasi integritas GCM & snapshot otomatis sebelum restore'),
+                        onTap: _cryptoBusy
+                            ? null
+                            : () => _restoreEncryptedBackup(state),
+                      ),
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.history_outlined),
+                        title: const Text('Impor Backup JSON Lama (Legacy)'),
+                        subtitle: const Text(
+                            'Migrasi data dari versi PWA Termux lama (Khusus Admin)'),
+                        onTap: _cryptoBusy
+                            ? null
+                            : () => _importLegacyJson(state),
+                      ),
+                      const Divider(height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.delete_forever_outlined,
+                            color: Colors.red),
+                        title: const Text('Hapus Semua Data',
+                            style: TextStyle(color: Colors.red)),
+                        subtitle: const Text(
+                            'Reset seluruh data transaksi & produk'),
+                        onTap: _cryptoBusy ? null : () => _resetAllData(state),
+                      ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 16),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('Tentang Aplikasi & Dukungan'),
+              subtitle: const Text('Info developer, WhatsApp bantuan & donasi'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const TentangAplikasiScreen(),
+                  ),
+                );
+              },
             ),
           ),
           const SizedBox(height: 24),

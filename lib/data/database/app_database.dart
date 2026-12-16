@@ -5,7 +5,7 @@ class AppDatabase {
   AppDatabase._();
 
   static const String dbName = 'kasir_umkm_mobile.db';
-  static const int dbVersion = 1;
+  static const int dbVersion = 2;
 
   static Database? _instance;
 
@@ -22,13 +22,71 @@ class AppDatabase {
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (db, version) async {
-        await _createSchema(db);
+        await _createSchemaV1(db);
+        await _migrateToV2(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _migrateToV2(db);
+        }
       },
     );
     return _instance!;
   }
 
-  static Future<void> _createSchema(Database db) async {
+  /// Safe, non-destructive v1 -> v2 migration adding RBAC users, audit logs,
+  /// and search indexes for customer & product names in reports.
+  static Future<void> migrateForTesting(
+    Database db, {
+    required int oldVersion,
+  }) async {
+    if (oldVersion < 2) {
+      await _migrateToV2(db);
+    }
+  }
+
+  static Future<void> createV1ForTesting(Database db) async {
+    await _createSchemaV1(db);
+  }
+
+  static Future<void> _migrateToV2(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        displayName TEXT NOT NULL,
+        role TEXT NOT NULL,
+        passwordHash TEXT NOT NULL DEFAULT '',
+        passwordSalt TEXT NOT NULL DEFAULT '',
+        isActive INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id TEXT PRIMARY KEY,
+        timestamp TEXT NOT NULL,
+        actorName TEXT NOT NULL,
+        actorRole TEXT NOT NULL,
+        action TEXT NOT NULL,
+        details TEXT NOT NULL,
+        success INTEGER NOT NULL DEFAULT 1
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(timestamp)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_tx_customerName ON transactions(customerName)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_tx_items_productName ON transaction_items(productName)',
+    );
+  }
+
+  static Future<void> _createSchemaV1(Database db) async {
     await db.execute('''
       CREATE TABLE products (
         id TEXT PRIMARY KEY,
@@ -100,7 +158,8 @@ class AppDatabase {
       )
     ''');
     await db.execute('CREATE INDEX idx_tx_localDate ON transactions(localDate)');
-    await db.execute('CREATE INDEX idx_tx_orig ON transactions(originalTransactionId)');
+    await db.execute(
+        'CREATE INDEX idx_tx_orig ON transactions(originalTransactionId)');
     await db.execute('CREATE INDEX idx_tx_cust ON transactions(customerId)');
 
     await db.execute('''

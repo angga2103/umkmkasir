@@ -9,6 +9,7 @@ class PaymentConfirmationData {
     required this.method,
     this.cashReceived,
     this.customer,
+    this.customerNameOverride,
     this.dueDate,
     this.allowOverLimit = false,
   });
@@ -16,6 +17,7 @@ class PaymentConfirmationData {
   final PaymentMethod method;
   final int? cashReceived;
   final Customer? customer;
+  final String? customerNameOverride;
   final String? dueDate;
   final bool allowOverLimit;
 }
@@ -40,6 +42,7 @@ class _PaymentSheetState extends State<PaymentSheet> {
   PaymentMethod _method = PaymentMethod.cash;
   final TextEditingController _cashController = TextEditingController();
   final TextEditingController _custSearchController = TextEditingController();
+  final TextEditingController _walkInNameController = TextEditingController();
   Customer? _selectedCustomer;
   DateTime? _dueDate;
   bool _processing = false;
@@ -48,6 +51,7 @@ class _PaymentSheetState extends State<PaymentSheet> {
   void dispose() {
     _cashController.dispose();
     _custSearchController.dispose();
+    _walkInNameController.dispose();
     super.dispose();
   }
 
@@ -104,13 +108,27 @@ class _PaymentSheetState extends State<PaymentSheet> {
       allowOverLimit = true;
     }
 
+    final walkInName = _walkInNameController.text.trim();
+    // Check if walk-in name matches a selected registered customer
+    final matchedCustomer = _method == PaymentMethod.debt
+        ? _selectedCustomer
+        : (_selectedCustomer != null &&
+                _selectedCustomer!.name.toLowerCase() ==
+                    walkInName.toLowerCase()
+            ? _selectedCustomer
+            : null);
+
     setState(() => _processing = true);
     try {
       await widget.onConfirm(
         PaymentConfirmationData(
           method: _method,
           cashReceived: _method == PaymentMethod.cash ? _cashNum : null,
-          customer: _selectedCustomer,
+          customer: matchedCustomer,
+          customerNameOverride:
+              matchedCustomer == null && walkInName.isNotEmpty
+                  ? walkInName
+                  : null,
           dueDate: _dueDate != null ? AppFormatters.localDayKey(_dueDate!) : null,
           allowOverLimit: allowOverLimit,
         ),
@@ -198,6 +216,60 @@ class _PaymentSheetState extends State<PaymentSheet> {
                 onSelectionChanged: (s) => setState(() => _method = s.first),
               ),
               const SizedBox(height: 14),
+              if (_method != PaymentMethod.debt) ...[
+                TextField(
+                  controller: _walkInNameController,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: InputDecoration(
+                    labelText: 'Nama Pelanggan (Opsional)',
+                    hintText: 'Kosongkan untuk pelanggan umum',
+                    prefixIcon: const Icon(Icons.person_outline),
+                    suffixIcon: _walkInNameController.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _walkInNameController.clear();
+                              _selectedCustomer = null;
+                              setState(() {});
+                            },
+                          )
+                        : null,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                if (widget.customers.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    height: 36,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: widget.customers.take(8).length,
+                      separatorBuilder: (_, idx) => const SizedBox(width: 6),
+                      itemBuilder: (_, idx) {
+                        final c = widget.customers[idx];
+                        final selected = _selectedCustomer?.id == c.id &&
+                            _walkInNameController.text == c.name;
+                        return ActionChip(
+                          label: Text(
+                            c.name,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight:
+                                  selected ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
+                          onPressed: () {
+                            _selectedCustomer = c;
+                            _walkInNameController.text = c.name;
+                            setState(() {});
+                          },
+                        );
+                      },
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+              ],
               if (_method == PaymentMethod.cash) ...[
                 TextField(
                   controller: _cashController,
@@ -273,7 +345,7 @@ class _PaymentSheetState extends State<PaymentSheet> {
                 TextField(
                   controller: _custSearchController,
                   decoration: const InputDecoration(
-                    labelText: 'Cari Pelanggan',
+                    labelText: 'Cari Pelanggan (Wajib untuk Hutang)',
                     prefixIcon: Icon(Icons.search),
                   ),
                   onChanged: (_) => setState(() {}),

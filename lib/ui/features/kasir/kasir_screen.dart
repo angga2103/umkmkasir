@@ -76,23 +76,45 @@ class _KasirScreenState extends State<KasirScreen> {
   }
 
   Future<void> _scanBarcode() async {
-    final code = await Navigator.of(context).push<String>(
+    await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => const BarcodeScannerPage(title: 'Scan Barcode Kasir'),
+        builder: (_) => BarcodeScannerPage(
+          title: 'Scan Barcode Kasir',
+          continuousMode: true,
+          onContinuousScan: (code) {
+            final match = _products
+                .where((p) => (p.barcode ?? '').trim() == code.trim())
+                .firstOrNull;
+            if (match == null) {
+              return BarcodeScanFeedback(
+                accepted: false,
+                message: 'Barcode "$code" tidak ditemukan',
+              );
+            }
+            final existing =
+                _cart.where((c) => c.productId == match.id).firstOrNull;
+            if ((existing?.quantity ?? 0) >= match.stock) {
+              return BarcodeScanFeedback(
+                accepted: false,
+                message: 'Stok ${match.name} habis (${match.stock})',
+              );
+            }
+            setState(() {
+              _cart = CartCalculator.addProduct(_cart, match);
+            });
+            final newQty = (_cart
+                        .where((c) => c.productId == match.id)
+                        .firstOrNull
+                        ?.quantity ??
+                    1);
+            return BarcodeScanFeedback(
+              accepted: true,
+              message: '+1 ${match.name} (Keranjang: $newQty)',
+            );
+          },
+        ),
       ),
     );
-    if (code == null || !mounted) return;
-    final match = _products
-        .where((p) => (p.barcode ?? '').trim() == code.trim())
-        .firstOrNull;
-    if (match == null) {
-      SnackbarHelper.showWarning(
-        context,
-        'Barcode "$code" belum terdaftar di produk',
-      );
-      return;
-    }
-    _addProduct(match);
   }
 
   void _addProduct(Product product) {
@@ -190,6 +212,7 @@ class _KasirScreenState extends State<KasirScreen> {
               taxPercent: state.settings.taxPercent,
               cashReceived: data.cashReceived,
               customer: data.customer,
+              customerNameOverride: data.customerNameOverride,
               dueDate: data.dueDate,
               allowOverDebtLimit: data.allowOverLimit,
             );

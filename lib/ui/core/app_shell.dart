@@ -8,6 +8,7 @@ import '../features/laporan/laporan_screen.dart';
 import '../features/pelanggan/pelanggan_screen.dart';
 import '../features/pengaturan/pengaturan_screen.dart';
 import '../features/produk/produk_screen.dart';
+import '../features/tentang/tentang_aplikasi_screen.dart';
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
@@ -19,7 +20,7 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   // Primary 4 tabs: 0=Beranda, 1=Kasir, 2=Produk, 3=Laporan
   // Secondary screens reachable from Beranda / Lainnya sheet:
-  // 4=Pelanggan, 5=Hutang, 6=Konsinyasi, 7=Pengaturan
+  // 4=Pelanggan, 5=Hutang, 6=Konsinyasi, 7=Pengaturan, 8=Tentang Aplikasi
   int _activePage = 0;
 
   int get _navIndex => _activePage < 4 ? _activePage : 4;
@@ -34,7 +35,7 @@ class _AppShellState extends State<AppShell> {
       showDragHandle: true,
       builder: (ctx) {
         return SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -84,11 +85,22 @@ class _AppShellState extends State<AppShell> {
                   icon: Icons.settings_outlined,
                   color: Colors.brown,
                   title: 'Pengaturan',
-                  subtitle: 'Info toko, printer thermal Bluetooth, backup & tema',
+                  subtitle: 'Info toko, printer Bluetooth, backup terenkripsi & RBAC',
                   selected: _activePage == 7,
                   onTap: () {
                     Navigator.pop(ctx);
                     _navigateTo(7);
+                  },
+                ),
+                _MoreTile(
+                  icon: Icons.info_outline_rounded,
+                  color: Colors.redAccent,
+                  title: 'Tentang Aplikasi',
+                  subtitle: 'Info developer, bantuan WhatsApp & dukungan donasi',
+                  selected: _activePage == 8,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _navigateTo(8);
                   },
                 ),
               ],
@@ -110,6 +122,7 @@ class _AppShellState extends State<AppShell> {
       const HutangScreen(),
       const KonsinyasiScreen(),
       const PengaturanScreen(),
+      const TentangAplikasiScreen(),
     ];
 
     return Scaffold(

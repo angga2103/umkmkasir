@@ -1,7 +1,7 @@
 name: umkm_kasir
 description: "Kasir UMKM Cepat - Aplikasi POS Mobile-First Offline untuk Warung & Toko Kecil"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.13.4
@@ -21,7 +21,9 @@ dependencies:
   esc_pos_utils_plus: ^2.0.4
   image: ^4.3.0
   image_picker: ^1.1.2
-  mobile_scanner: ^6.0.11
+  mobile_scanner: ^7.5.0
+  pointycastle: ^4.0.0
+  crypto: ^3.0.6
   qr_flutter: ^4.1.0
   qr: ^3.0.2
   share_plus: ^13.3.1

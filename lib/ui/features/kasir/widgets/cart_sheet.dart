@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../../core/utils/formatters.dart';
 import '../../../../domain/models/transaction.dart';
@@ -40,6 +41,17 @@ class _CartSheetState extends State<CartSheet> {
     super.dispose();
   }
 
+  Future<void> _openDirectQtyDialog(CartItem item) async {
+    final result = await showDialog<int>(
+      context: context,
+      builder: (_) => _DirectQtyDialog(item: item),
+    );
+    if (!mounted) return;
+    if (result != null) {
+      widget.onUpdateQty(item.productId, result);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -50,7 +62,7 @@ class _CartSheetState extends State<CartSheet> {
 
     return SafeArea(
       child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.82,
+        height: MediaQuery.of(context).size.height * 0.84,
         child: Column(
           children: [
             Padding(
@@ -164,17 +176,19 @@ class _CartSheetState extends State<CartSheet> {
                           Row(
                             children: [
                               if (item.wholesalePrice > 0)
-                                FilterChip(
-                                  label: const Text('Grosir',
-                                      style: TextStyle(fontSize: 11)),
-                                  selected: item.useWholesale,
-                                  visualDensity: VisualDensity.compact,
-                                  onSelected: (v) => widget.onToggleWholesale(
-                                    item.productId,
-                                    v,
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 6),
+                                  child: FilterChip(
+                                    label: const Text('Grosir',
+                                        style: TextStyle(fontSize: 11)),
+                                    selected: item.useWholesale,
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (v) => widget.onToggleWholesale(
+                                      item.productId,
+                                      v,
+                                    ),
                                   ),
                                 ),
-                              const SizedBox(width: 6),
                               ActionChip(
                                 avatar: const Icon(Icons.local_offer_outlined,
                                     size: 14),
@@ -206,14 +220,33 @@ class _CartSheetState extends State<CartSheet> {
                                   item.quantity - 1,
                                 ),
                               ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                                child: Text(
-                                  '${item.quantity}',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 15,
+                              InkWell(
+                                key: ValueKey('qty-tap-${item.productId}'),
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _openDirectQtyDialog(item),
+                                child: Container(
+                                  constraints: const BoxConstraints(minWidth: 44),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 6),
+                                  margin:
+                                      const EdgeInsets.symmetric(horizontal: 4),
+                                  decoration: BoxDecoration(
+                                    color: theme.colorScheme.primary
+                                        .withValues(alpha: 0.08),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: theme.colorScheme.primary
+                                          .withValues(alpha: 0.35),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '${item.quantity}',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 15,
+                                      color: theme.colorScheme.primary,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -338,6 +371,112 @@ class _CartSheetState extends State<CartSheet> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _DirectQtyDialog extends StatefulWidget {
+  const _DirectQtyDialog({required this.item});
+
+  final CartItem item;
+
+  @override
+  State<_DirectQtyDialog> createState() => _DirectQtyDialogState();
+}
+
+class _DirectQtyDialogState extends State<_DirectQtyDialog> {
+  late final TextEditingController _qtyCtrl;
+  String? _errorMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialText = '${widget.item.quantity}';
+    _qtyCtrl = TextEditingController(text: initialText)
+      ..selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: initialText.length,
+      );
+  }
+
+  @override
+  void dispose() {
+    _qtyCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final raw = _qtyCtrl.text.trim();
+    final parsed = int.tryParse(raw);
+    if (parsed == null) {
+      setState(() => _errorMsg = 'Masukkan angka yang valid');
+      return;
+    }
+    if (parsed < 0) {
+      setState(() => _errorMsg = 'Kuantitas tidak boleh negatif');
+      return;
+    }
+    if (parsed > widget.item.maxStock) {
+      setState(
+        () => _errorMsg =
+            'Melebihi stok tersedia (maks ${widget.item.maxStock} pcs)',
+      );
+      return;
+    }
+    Navigator.of(context).pop(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(
+        widget.item.productName,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Stok tersedia: ${widget.item.maxStock} pcs • Masukkan 0 untuk hapus item',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _qtyCtrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            onSubmitted: (_) => _submit(),
+            onChanged: (_) {
+              if (_errorMsg != null) {
+                setState(() => _errorMsg = null);
+              }
+            },
+            style: const TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+            ),
+            textAlign: TextAlign.center,
+            decoration: InputDecoration(
+              labelText: 'Jumlah Kuantitas',
+              errorText: _errorMsg,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        OutlinedButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Terapkan'),
+        ),
+      ],
     );
   }
 }
