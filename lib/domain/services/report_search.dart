@@ -1,4 +1,5 @@
 import '../../core/utils/formatters.dart';
+import '../models/cash_entry.dart';
 import '../models/debt.dart';
 import '../models/product.dart';
 import '../models/transaction.dart';
@@ -78,5 +79,23 @@ class ReportSearch {
             p.category.toLowerCase().contains(q) ||
             (p.barcode ?? '').toLowerCase().contains(q))
         .toList();
+  }
+
+  static List<CashEntry> filterCashEntries(
+    List<CashEntry> entries,
+    String query,
+  ) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return entries;
+    return entries.where((e) {
+      if (e.description.toLowerCase().contains(q)) return true;
+      if (e.category.toLowerCase().contains(q)) return true;
+      if (e.type.label.toLowerCase().contains(q)) return true;
+      if (e.paymentChannel.label.toLowerCase().contains(q)) return true;
+      if ((e.referenceNo ?? '').toLowerCase().contains(q)) return true;
+      if ((e.notes ?? '').toLowerCase().contains(q)) return true;
+      if (e.recordedBy.toLowerCase().contains(q)) return true;
+      return false;
+    }).toList();
   }
 }

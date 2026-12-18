@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/utils/formatters.dart';
+import '../../../domain/models/cash_entry.dart';
+import '../../../domain/models/debt.dart';
+import '../../../domain/models/product.dart';
+import '../../../domain/models/transaction.dart';
 import '../../../domain/services/report_calculator.dart';
 import '../../core/app_state.dart';
 import '../../core/widgets/stat_card.dart';
@@ -23,6 +27,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   int _todayOmset = 0;
   int _todayTxCount = 0;
   int _monthOmset = 0;
+  int _todayCashIn = 0;
+  int _todayCashOut = 0;
+  int _todayNetCash = 0;
   int _totalDebt = 0;
   int _lowStockCount = 0;
   List<({String label, String dayKey, int total})> _dailySales = const [];
@@ -61,34 +68,52 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final days = AppFormatters.lastNDays(7, now: now);
     final startKey = AppFormatters.localDayKey(days.first);
 
-    final [todayTxs, monthTxs, weekTxs, totalDebt, products] = await Future.wait([
+    final [
+      todayTxs,
+      monthTxs,
+      weekTxs,
+      totalDebt,
+      products,
+      todayCash,
+      todayDebtPays,
+    ] = await Future.wait([
       state.transactionRepo.getTransactions(localDate: todayKey),
       state.transactionRepo.getTransactionsByLocalDatePrefix(monthPrefix),
       state.transactionRepo.getTransactionsByLocalDateRange(startKey, todayKey),
       state.debtRepo.getTotalActiveDebt(),
       state.productRepo.getProducts(),
+      state.reportRepo.getCashEntries(localDate: todayKey),
+      state.debtRepo.getAllDebtPayments(localDate: todayKey),
     ]);
 
+    final typedTodayTxs = todayTxs as List<TransactionRecord>;
+    final typedMonthTxs = monthTxs as List<TransactionRecord>;
+    final typedWeekTxs = weekTxs as List<TransactionRecord>;
+    final typedProducts = products as List<Product>;
+    final typedTodayCash = todayCash as List<CashEntry>;
+    final typedTodayPays = todayDebtPays as List<DebtPaymentRecord>;
+
     final todaySummary = ReportCalculator.summarize(
-      transactions: todayTxs as dynamic,
-      products: products as dynamic,
-      costs: const [],
+      transactions: typedTodayTxs,
+      products: typedProducts,
+      cashEntries: typedTodayCash,
+      debtPayments: typedTodayPays,
     );
     final monthSummary = ReportCalculator.summarize(
-      transactions: monthTxs as dynamic,
-      products: products as dynamic,
-      costs: const [],
+      transactions: typedMonthTxs,
+      products: typedProducts,
     );
-    final series = ReportCalculator.dailySeries(weekTxs as dynamic, days);
-    final lowCount = (products as List)
-        .where((p) => p.stock <= p.minStock)
-        .length;
+    final series = ReportCalculator.dailySeries(typedWeekTxs, days);
+    final lowCount = typedProducts.where((p) => p.stock <= p.minStock).length;
 
     if (!mounted) return;
     setState(() {
       _todayOmset = todaySummary.netOmset;
       _todayTxCount = todaySummary.saleCount;
       _monthOmset = monthSummary.netOmset;
+      _todayCashIn = todaySummary.totalCashIn;
+      _todayCashOut = todaySummary.totalCashOut;
+      _todayNetCash = todaySummary.netCashFlow;
       _totalDebt = totalDebt as int;
       _lowStockCount = lowCount;
       _dailySales = series;
@@ -111,7 +136,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
         titleSpacing: 16,
         title: Row(
           children: [
-            Icon(Icons.storefront_rounded, color: theme.colorScheme.primary),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: Image.asset(
+                'assets/images/app_logo.png',
+                width: 36,
+                height: 36,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) => Icon(
+                  Icons.storefront_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
@@ -230,6 +267,76 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         onTap: () => widget.onNavigateTab(2),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 12),
+                  Card(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => widget.onNavigateTab(3),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.account_balance_wallet_outlined,
+                                      size: 18,
+                                      color: theme.colorScheme.primary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Text(
+                                      'Arus Kas Hari Ini',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w800),
+                                    ),
+                                  ],
+                                ),
+                                Text(
+                                  'Buka Laporan →',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.primary,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _CashMiniCol(
+                                    label: 'Masuk',
+                                    value: AppFormatters.rupiah(_todayCashIn),
+                                    color: Colors.green.shade700,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _CashMiniCol(
+                                    label: 'Keluar',
+                                    value: AppFormatters.rupiah(_todayCashOut),
+                                    color: Colors.red.shade600,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _CashMiniCol(
+                                    label: 'Saldo Kas',
+                                    value: AppFormatters.rupiah(_todayNetCash),
+                                    color: _todayNetCash >= 0
+                                        ? theme.colorScheme.primary
+                                        : Colors.red,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
                   const SizedBox(height: 14),
                   Card(
@@ -464,6 +571,44 @@ class _SalesBarChart extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _CashMiniCol extends StatelessWidget {
+  const _CashMiniCol({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 13,
+            color: color,
+          ),
+        ),
+      ],
     );
   }
 }

@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../core/config/app_developer_config.dart';
 import '../../core/utils/formatters.dart';
 import '../../domain/models/app_settings.dart';
+import '../../domain/models/cash_entry.dart';
 import '../../domain/models/customer.dart';
 import '../../domain/models/debt.dart';
 import '../../domain/models/operational_cost.dart';
@@ -51,6 +52,7 @@ class BackupRepository {
     final debts = await db.query('debts');
     final debtPayments = await db.query('debt_payments');
     final operationalCosts = await db.query('operational_costs');
+    final cashEntries = await db.query('cash_entries');
     final consignmentSettlements = await db.query('consignment_settlements');
     final consignmentSettledItems = await db.query('consignment_settled_items');
     final settings = await db.query(
@@ -85,6 +87,7 @@ class BackupRepository {
         'debts': debts,
         'debtPayments': debtPayments,
         'operationalCosts': operationalCosts,
+        'cashEntries': cashEntries,
         'consignmentSettlements': consignmentSettlements,
         'consignmentSettledItems': consignmentSettledItems,
         'settings': settings,
@@ -286,6 +289,7 @@ class BackupRepository {
       const tablesToClear = [
         'consignment_settled_items',
         'consignment_settlements',
+        'cash_entries',
         'operational_costs',
         'debt_payments',
         'debts',
@@ -382,6 +386,31 @@ class BackupRepository {
         );
       }
 
+      final rawCashEntries = dataNode['cashEntries'] as List<dynamic>?;
+      if (rawCashEntries != null && rawCashEntries.isNotEmpty) {
+        for (final raw in rawCashEntries) {
+          final entry =
+              CashEntry.fromMap(Map<String, dynamic>.from(raw as Map));
+          await txn.insert(
+            'cash_entries',
+            entry.toMap(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      } else {
+        // Backward compatibility: auto-promote legacy operationalCosts into cash_entries
+        for (final raw
+            in (dataNode['operationalCosts'] as List<dynamic>? ?? const [])) {
+          final cost =
+              OperationalCost.fromMap(Map<String, dynamic>.from(raw as Map));
+          await txn.insert(
+            'cash_entries',
+            CashEntry.fromOperationalCost(cost).toMap(),
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      }
+
       for (final raw
           in (dataNode['consignmentSettlements'] as List<dynamic>? ??
               const [])) {
@@ -460,6 +489,7 @@ class BackupRepository {
       const tables = [
         'consignment_settled_items',
         'consignment_settlements',
+        'cash_entries',
         'operational_costs',
         'debt_payments',
         'debts',
@@ -525,6 +555,30 @@ class BackupRepository {
     final dir = await getTemporaryDirectory();
     final stamp = AppFormatters.localDayKey(DateTime.now());
     final file = File(p.join(dir.path, 'laporan-hutang-$stamp.csv'));
+    await file.writeAsString(buffer.toString());
+    return file;
+  }
+
+  Future<File> exportCashFlowCsv(
+    List<CashEntry> entries,
+    String filePrefix,
+  ) async {
+    final buffer = StringBuffer();
+    buffer.writeln(
+        'Tanggal,Jenis,Kategori,Deskripsi,Nominal,Kanal,PengaruhiLaba,NoRef,Pencatat,Catatan');
+    for (final e in entries) {
+      final desc = e.description.replaceAll('"', '""');
+      final cat = e.category.replaceAll('"', '""');
+      final ref = (e.referenceNo ?? '').replaceAll('"', '""');
+      final rec = e.recordedBy.replaceAll('"', '""');
+      final notes = (e.notes ?? '').replaceAll('"', '""');
+      buffer.writeln(
+        '"${AppFormatters.dateTimeShortFromIso(e.date)}","${e.type.label}","$cat","$desc",${e.amount},"${e.paymentChannel.label}","${e.affectsProfit ? 'Ya' : 'Mutasi/Modal'}","$ref","$rec","$notes"',
+      );
+    }
+    final dir = await getTemporaryDirectory();
+    final stamp = AppFormatters.localDayKey(DateTime.now());
+    final file = File(p.join(dir.path, '$filePrefix-$stamp.csv'));
     await file.writeAsString(buffer.toString());
     return file;
   }

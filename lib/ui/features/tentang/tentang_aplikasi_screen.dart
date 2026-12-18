@@ -69,14 +69,23 @@ class TentangAplikasiScreen extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          CircleAvatar(
-                            radius: 26,
-                            backgroundColor: theme.colorScheme.primary
-                                .withValues(alpha: 0.14),
-                            child: Icon(
-                              Icons.storefront_rounded,
-                              size: 28,
-                              color: theme.colorScheme.primary,
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: Image.asset(
+                              'assets/images/app_logo.png',
+                              width: 56,
+                              height: 56,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => CircleAvatar(
+                                radius: 26,
+                                backgroundColor: theme.colorScheme.primary
+                                    .withValues(alpha: 0.14),
+                                child: Icon(
+                                  Icons.storefront_rounded,
+                                  size: 28,
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
                             ),
                           ),
                           const SizedBox(width: 14),

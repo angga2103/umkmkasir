@@ -41,7 +41,7 @@ enum QrPrintMode {
   static QrPrintMode fromCode(String? code) {
     return QrPrintMode.values.firstWhere(
       (e) => e.code == code,
-      orElse: () => QrPrintMode.nativeEscPos,
+      orElse: () => QrPrintMode.off,
     );
   }
 }
@@ -63,7 +63,7 @@ class AppSettings {
     this.printerName = '',
     this.printerMac = '',
     this.logoPath = '',
-    this.qrPrintMode = QrPrintMode.nativeEscPos,
+    this.qrPrintMode = QrPrintMode.off,
   });
 
   final String storeName;

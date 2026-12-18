@@ -941,21 +941,6 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
                     },
                   ),
                   const SizedBox(height: 10),
-                  DropdownButtonFormField<QrPrintMode>(
-                    initialValue: settings.qrPrintMode,
-                    decoration:
-                        const InputDecoration(labelText: 'Mode QR Struk'),
-                    items: QrPrintMode.values
-                        .map((m) =>
-                            DropdownMenuItem(value: m, child: Text(m.label)))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) {
-                        state.updateSettings(settings.copyWith(qrPrintMode: v));
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 10),
                   OutlinedButton.icon(
                     onPressed: () async {
                       try {
@@ -974,7 +959,7 @@ class _PengaturanScreenState extends State<PengaturanScreen> {
                       }
                     },
                     icon: const Icon(Icons.print_outlined),
-                    label: const Text('Test Cetak Struk Premium'),
+                    label: const Text('Test Cetak Struk (Hemat Kertas)'),
                   ),
                 ],
               ),

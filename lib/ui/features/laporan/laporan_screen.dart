@@ -6,15 +6,21 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/snackbar_helper.dart';
+import '../../../domain/models/cash_entry.dart';
 import '../../../domain/models/debt.dart';
-import '../../../domain/models/operational_cost.dart';
 import '../../../domain/models/product.dart';
 import '../../../domain/models/transaction.dart';
 import '../../../domain/services/report_calculator.dart';
 import '../../../domain/services/report_search.dart';
 import '../../core/app_state.dart';
+import '../../core/widgets/confirm_dialog.dart';
 import '../../core/widgets/empty_state.dart';
+import 'widgets/cash_entry_form_sheet.dart';
 import 'widgets/transaction_detail_sheet.dart';
+
+enum _CashPeriodFilter { today, month, all }
+
+enum _CashTypeFilter { all, income, expense }
 
 class LaporanScreen extends StatefulWidget {
   const LaporanScreen({super.key});
@@ -30,6 +36,9 @@ class _LaporanScreenState extends State<LaporanScreen>
   Timer? _debounce;
   String _searchQuery = '';
 
+  _CashPeriodFilter _cashPeriod = _CashPeriodFilter.month;
+  _CashTypeFilter _cashTypeFilter = _CashTypeFilter.all;
+
   bool _loading = true;
   int _lastRevision = -1;
 
@@ -37,13 +46,16 @@ class _LaporanScreenState extends State<LaporanScreen>
   List<TransactionRecord> _monthTxs = const [];
   List<TransactionRecord> _allTxs = const [];
   List<DebtRecord> _allDebts = const [];
+  List<DebtPaymentRecord> _todayDebtPays = const [];
+  List<DebtPaymentRecord> _monthDebtPays = const [];
+  List<DebtPaymentRecord> _allDebtPays = const [];
   List<Product> _products = const [];
-  List<OperationalCost> _monthCosts = const [];
+  List<CashEntry> _allCashEntries = const [];
 
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 4, vsync: this);
+    _tabCtrl = TabController(length: 5, vsync: this);
     _tabCtrl.addListener(() {
       if (mounted) setState(() {});
     });
@@ -72,31 +84,45 @@ class _LaporanScreenState extends State<LaporanScreen>
     final todayKey = AppFormatters.localDayKey(now);
     final monthPrefix = todayKey.substring(0, 7);
 
-    final todayFuture =
-        state.transactionRepo.getTransactions(localDate: todayKey);
-    final monthFuture =
-        state.transactionRepo.getTransactionsByLocalDatePrefix(monthPrefix);
-    final allFuture = state.transactionRepo.getTransactions();
-    final debtsFuture = state.debtRepo.getDebts();
-    final prodsFuture = state.productRepo.getProducts();
-    final costsFuture =
-        state.reportRepo.getCosts(localDatePrefix: monthPrefix);
+    final [
+      todayT,
+      monthT,
+      allT,
+      debts,
+      prods,
+      cashEntries,
+      allPays,
+    ] = await Future.wait([
+      state.transactionRepo.getTransactions(localDate: todayKey),
+      state.transactionRepo.getTransactionsByLocalDatePrefix(monthPrefix),
+      state.transactionRepo.getTransactions(),
+      state.debtRepo.getDebts(),
+      state.productRepo.getProducts(),
+      state.reportRepo.getCashEntries(),
+      state.debtRepo.getAllDebtPayments(),
+    ]);
 
-    final List<TransactionRecord> todayT = await todayFuture;
-    final List<TransactionRecord> monthT = await monthFuture;
-    final List<TransactionRecord> allT = await allFuture;
-    final List<DebtRecord> debts = await debtsFuture;
-    final List<Product> prods = await prodsFuture;
-    final List<OperationalCost> costs = await costsFuture;
+    final typedAllPays = allPays as List<DebtPaymentRecord>;
+    String payDayKey(DebtPaymentRecord p) {
+      final parsed = DateTime.tryParse(p.date)?.toLocal();
+      if (parsed != null) return AppFormatters.localDayKey(parsed);
+      return p.date.length >= 10 ? p.date.substring(0, 10) : p.date;
+    }
 
     if (!mounted) return;
     setState(() {
-      _todayTxs = todayT;
-      _monthTxs = monthT;
-      _allTxs = allT;
-      _allDebts = debts;
-      _products = prods;
-      _monthCosts = costs;
+      _todayTxs = todayT as List<TransactionRecord>;
+      _monthTxs = monthT as List<TransactionRecord>;
+      _allTxs = allT as List<TransactionRecord>;
+      _allDebts = debts as List<DebtRecord>;
+      _products = prods as List<Product>;
+      _allCashEntries = cashEntries as List<CashEntry>;
+      _allDebtPays = typedAllPays;
+      _todayDebtPays =
+          typedAllPays.where((p) => payDayKey(p) == todayKey).toList();
+      _monthDebtPays = typedAllPays
+          .where((p) => payDayKey(p).startsWith(monthPrefix))
+          .toList();
       _loading = false;
     });
   }
@@ -128,61 +154,74 @@ class _LaporanScreenState extends State<LaporanScreen>
     );
   }
 
-  Future<void> _addCostDialog(AppState state) async {
-    final descCtrl = TextEditingController();
-    final amtCtrl = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Tambah Biaya Operasional'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: descCtrl,
-              decoration: const InputDecoration(
-                  labelText: 'Deskripsi (Listrik, Sewa, dll)'),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: amtCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Jumlah (Rp)'),
-            ),
-          ],
-        ),
-        actions: [
-          OutlinedButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final amt = int.tryParse(amtCtrl.text) ?? 0;
-              if (descCtrl.text.trim().isEmpty || amt <= 0) {
-                SnackbarHelper.showError(ctx, 'Lengkapi deskripsi & jumlah');
-                return;
-              }
-              await state.reportRepo.addCost(
-                description: descCtrl.text,
-                amount: amt,
-              );
-              state.notifyDataChanged();
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
+  Future<void> _shareCashFlowCsv(
+    AppState state,
+    List<CashEntry> entries,
+  ) async {
+    final file =
+        await state.backupRepo.exportCashFlowCsv(entries, 'arus-kas-umkm');
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path)],
+        text: 'Laporan Pemasukan & Pengeluaran Kas CSV',
       ),
     );
-    descCtrl.dispose();
-    amtCtrl.dispose();
+  }
+
+  Future<void> _openCashForm(
+    AppState state, {
+    CashEntryType initialType = CashEntryType.expense,
+    CashEntry? existing,
+  }) async {
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => CashEntryFormSheet(
+        appState: state,
+        initialType: initialType,
+        existing: existing,
+      ),
+    );
+    if (saved == true && mounted) {
+      SnackbarHelper.showSuccess(
+        context,
+        existing == null
+            ? 'Catatan kas berhasil disimpan'
+            : 'Catatan kas berhasil diperbarui',
+      );
+    }
+  }
+
+  Future<void> _deleteCashEntry(AppState state, CashEntry entry) async {
+    final ok = await showConfirmDialog(
+      context,
+      title: 'Hapus Catatan Kas?',
+      message:
+          '${entry.type.label}: "${entry.description}" (${AppFormatters.rupiah(entry.amount)}) akan dihapus dan laporan akan disesuaikan ulang.',
+      confirmLabel: 'Hapus',
+    );
+    if (!ok) return;
+    await state.reportRepo.deleteCashEntry(entry.id);
+    state.notifyDataChanged();
+    if (mounted) {
+      SnackbarHelper.showSuccess(context, 'Catatan kas dihapus');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final theme = Theme.of(context);
+    final now = DateTime.now();
+    final todayKey = AppFormatters.localDayKey(now);
+    final monthPrefix = todayKey.substring(0, 7);
+
+    final todayCashEntries =
+        _allCashEntries.where((e) => e.localDate == todayKey).toList();
+    final monthCashEntries = _allCashEntries
+        .where((e) => e.localDate.startsWith(monthPrefix))
+        .toList();
 
     final filteredTodayTxs =
         ReportSearch.filterTransactions(_todayTxs, _searchQuery);
@@ -193,12 +232,14 @@ class _LaporanScreenState extends State<LaporanScreen>
     final todaySummary = ReportCalculator.summarize(
       transactions: _todayTxs,
       products: _products,
-      costs: const [],
+      cashEntries: todayCashEntries,
+      debtPayments: _todayDebtPays,
     );
     final monthSummary = ReportCalculator.summarize(
       transactions: _monthTxs,
       products: _products,
-      costs: _monthCosts,
+      cashEntries: monthCashEntries,
+      debtPayments: _monthDebtPays,
     );
     final paymentStats = ReportCalculator.paymentBreakdown(filteredMonthTxs);
     final topProducts = ReportSearch.filterTopProducts(
@@ -209,9 +250,44 @@ class _LaporanScreenState extends State<LaporanScreen>
     final totalActiveDebt =
         activeDebts.fold<int>(0, (s, d) => s + d.remainingAmount);
 
+    // Synchronized Cash Flow tab computations
+    final List<TransactionRecord> periodTxs;
+    final List<CashEntry> periodCash;
+    final List<DebtPaymentRecord> periodDebtPays;
+    switch (_cashPeriod) {
+      case _CashPeriodFilter.today:
+        periodTxs = _todayTxs;
+        periodCash = todayCashEntries;
+        periodDebtPays = _todayDebtPays;
+      case _CashPeriodFilter.month:
+        periodTxs = _monthTxs;
+        periodCash = monthCashEntries;
+        periodDebtPays = _monthDebtPays;
+      case _CashPeriodFilter.all:
+        periodTxs = _allTxs;
+        periodCash = _allCashEntries;
+        periodDebtPays = _allDebtPays;
+    }
+
+    final cashFlowSummary = ReportCalculator.summarize(
+      transactions: periodTxs,
+      products: _products,
+      cashEntries: periodCash,
+      debtPayments: periodDebtPays,
+    );
+
+    final typeFilteredCash = switch (_cashTypeFilter) {
+      _CashTypeFilter.all => periodCash,
+      _CashTypeFilter.income => periodCash.where((e) => e.isIncome).toList(),
+      _CashTypeFilter.expense => periodCash.where((e) => e.isExpense).toList(),
+    };
+    final filteredCashList =
+        ReportSearch.filterCashEntries(typeFilteredCash, _searchQuery);
+
     final searchHint = switch (_tabCtrl.index) {
       0 || 1 => 'Cari invoice, nama pelanggan, atau produk...',
-      2 => 'Cari nama pelanggan, invoice, atau status hutang...',
+      2 => 'Cari deskripsi, kategori, no nota, atau pencatat kas...',
+      3 => 'Cari nama pelanggan, invoice, atau status hutang...',
       _ => 'Cari nama produk terlaris...',
     };
 
@@ -243,9 +319,11 @@ class _LaporanScreenState extends State<LaporanScreen>
               ),
               TabBar(
                 controller: _tabCtrl,
+                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
                 tabs: const [
                   Tab(text: 'Harian'),
                   Tab(text: 'Bulanan'),
+                  Tab(text: 'Kas'),
                   Tab(text: 'Hutang'),
                   Tab(text: 'Produk'),
                 ],
@@ -267,7 +345,7 @@ class _LaporanScreenState extends State<LaporanScreen>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          AppFormatters.dateLong(DateTime.now()),
+                          AppFormatters.dateLong(now),
                           style: theme.textTheme.bodySmall,
                         ),
                         OutlinedButton.icon(
@@ -295,14 +373,74 @@ class _LaporanScreenState extends State<LaporanScreen>
                         const SizedBox(width: 10),
                         Expanded(
                           child: _MetricCard(
-                            label: 'Laba Kotor',
+                            label: 'Laba Bersih',
                             value:
-                                AppFormatters.rupiah(todaySummary.grossProfit),
-                            sub: 'HPP ${AppFormatters.rupiah(todaySummary.cogs)}',
-                            color: Colors.green.shade700,
+                                AppFormatters.rupiah(todaySummary.netProfit),
+                            sub:
+                                'Kotor ${AppFormatters.rupiah(todaySummary.grossProfit)}',
+                            color: todaySummary.netProfit >= 0
+                                ? Colors.green.shade700
+                                : Colors.red,
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 10),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Sinkron Arus Kas Hari Ini',
+                                  style: TextStyle(fontWeight: FontWeight.w800),
+                                ),
+                                TextButton.icon(
+                                  onPressed: () => _openCashForm(state),
+                                  icon: const Icon(Icons.add, size: 16),
+                                  label: const Text('Catat Kas'),
+                                ),
+                              ],
+                            ),
+                            const Divider(height: 12),
+                            _LedgerRow(
+                              'Penjualan Tunai & QRIS',
+                              AppFormatters.rupiah(todaySummary.cashSalesIn +
+                                  todaySummary.qrisSalesIn),
+                            ),
+                            if (todaySummary.debtPaymentsIn > 0)
+                              _LedgerRow(
+                                'Pelunasan Hutang Masuk',
+                                AppFormatters.rupiah(
+                                    todaySummary.debtPaymentsIn),
+                                color: Colors.green.shade700,
+                              ),
+                            _LedgerRow(
+                              'Pemasukan Kas Manual',
+                              '+${AppFormatters.rupiah(todaySummary.totalManualIncome)}',
+                              color: Colors.green.shade700,
+                            ),
+                            _LedgerRow(
+                              'Pengeluaran Kas & Retur',
+                              '-${AppFormatters.rupiah(todaySummary.totalCashOut)}',
+                              color: Colors.red,
+                            ),
+                            const Divider(height: 12),
+                            _LedgerRow(
+                              'Saldo Kas Hari Ini',
+                              AppFormatters.rupiah(todaySummary.netCashFlow),
+                              bold: true,
+                              color: todaySummary.netCashFlow >= 0
+                                  ? theme.colorScheme.primary
+                                  : Colors.red,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                     if (_searchQuery.isNotEmpty) ...[
                       const SizedBox(height: 10),
@@ -350,7 +488,7 @@ class _LaporanScreenState extends State<LaporanScreen>
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          AppFormatters.monthYearLong(DateTime.now()),
+                          AppFormatters.monthYearLong(now),
                           style: theme.textTheme.titleSmall?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
@@ -382,7 +520,7 @@ class _LaporanScreenState extends State<LaporanScreen>
                           child: _MetricCard(
                             label: 'Laba Bersih',
                             value: AppFormatters.rupiah(monthSummary.netProfit),
-                            sub: 'Setelah biaya ops',
+                            sub: 'Setelah kas ops',
                             color: monthSummary.netProfit >= 0
                                 ? Colors.green.shade700
                                 : Colors.red,
@@ -404,9 +542,9 @@ class _LaporanScreenState extends State<LaporanScreen>
                                   style: TextStyle(fontWeight: FontWeight.w800),
                                 ),
                                 TextButton.icon(
-                                  onPressed: () => _addCostDialog(state),
+                                  onPressed: () => _openCashForm(state),
                                   icon: const Icon(Icons.add, size: 16),
-                                  label: const Text('Biaya'),
+                                  label: const Text('Catat Kas'),
                                 ),
                               ],
                             ),
@@ -428,8 +566,14 @@ class _LaporanScreenState extends State<LaporanScreen>
                                 'Laba Kotor',
                                 AppFormatters.rupiah(monthSummary.grossProfit),
                                 bold: true),
+                            if (monthSummary.otherOperatingIncome > 0)
+                              _LedgerRow(
+                                'Pemasukan Usaha Lain',
+                                '+${AppFormatters.rupiah(monthSummary.otherOperatingIncome)}',
+                                color: Colors.green.shade700,
+                              ),
                             _LedgerRow(
-                                'Biaya Operasional',
+                                'Pengeluaran Operasional',
                                 '-${AppFormatters.rupiah(monthSummary.operationalExpenses)}',
                                 color: Colors.red),
                             const Divider(),
@@ -445,42 +589,62 @@ class _LaporanScreenState extends State<LaporanScreen>
                         ),
                       ),
                     ),
-                    if (_monthCosts.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Daftar Biaya Operasional',
-                        style: TextStyle(fontWeight: FontWeight.w800),
-                      ),
-                      const SizedBox(height: 6),
-                      ..._monthCosts.map(
-                        (c) => Card(
-                          child: ListTile(
-                            dense: true,
-                            title: Text(c.description),
-                            subtitle:
-                                Text(AppFormatters.dateShortFromIso(c.date)),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
+                    const SizedBox(height: 12),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(
-                                  AppFormatters.rupiah(c.amount),
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.w700),
+                                const Text(
+                                  'Ringkasan Arus Kas Bulan Ini',
+                                  style: TextStyle(fontWeight: FontWeight.w800),
                                 ),
-                                IconButton(
-                                  icon: const Icon(Icons.delete_outline,
-                                      size: 18, color: Colors.red),
-                                  onPressed: () async {
-                                    await state.reportRepo.deleteCost(c.id);
-                                    state.notifyDataChanged();
-                                  },
+                                TextButton(
+                                  onPressed: () => _tabCtrl.animateTo(2),
+                                  child: const Text('Detail Kas →'),
                                 ),
                               ],
                             ),
-                          ),
+                            const Divider(),
+                            _LedgerRow(
+                              'Penjualan Tunai',
+                              AppFormatters.rupiah(monthSummary.cashSalesIn),
+                            ),
+                            _LedgerRow(
+                              'Penjualan QRIS',
+                              AppFormatters.rupiah(monthSummary.qrisSalesIn),
+                            ),
+                            _LedgerRow(
+                              'Pelunasan Hutang Masuk',
+                              AppFormatters.rupiah(monthSummary.debtPaymentsIn),
+                              color: Colors.green.shade700,
+                            ),
+                            _LedgerRow(
+                              'Pemasukan Kas Manual',
+                              '+${AppFormatters.rupiah(monthSummary.totalManualIncome)}',
+                              color: Colors.green.shade700,
+                            ),
+                            _LedgerRow(
+                              'Pengeluaran Kas & Retur',
+                              '-${AppFormatters.rupiah(monthSummary.totalCashOut)}',
+                              color: Colors.red,
+                            ),
+                            const Divider(),
+                            _LedgerRow(
+                              'Saldo Arus Kas Bersih',
+                              AppFormatters.rupiah(monthSummary.netCashFlow),
+                              bold: true,
+                              color: monthSummary.netCashFlow >= 0
+                                  ? theme.colorScheme.primary
+                                  : Colors.red,
+                            ),
+                          ],
                         ),
                       ),
-                    ],
+                    ),
                     const SizedBox(height: 12),
                     Card(
                       child: Padding(
@@ -532,7 +696,185 @@ class _LaporanScreenState extends State<LaporanScreen>
                   ],
                 ),
 
-                // 3. HUTANG
+                // 3. KAS (PEMASUKAN & PENGELUARAN KAS)
+                ListView(
+                  padding: const EdgeInsets.all(14),
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () => _openCashForm(
+                              state,
+                              initialType: CashEntryType.income,
+                            ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.green.shade700,
+                            ),
+                            icon: const Icon(Icons.add_circle_outline, size: 18),
+                            label: const Text('+ Pemasukan'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () => _openCashForm(
+                              state,
+                              initialType: CashEntryType.expense,
+                            ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.red.shade600,
+                            ),
+                            icon: const Icon(Icons.remove_circle_outline,
+                                size: 18),
+                            label: const Text('- Pengeluaran'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                ChoiceChip(
+                                  label: const Text('Hari Ini'),
+                                  selected:
+                                      _cashPeriod == _CashPeriodFilter.today,
+                                  onSelected: (_) => setState(() =>
+                                      _cashPeriod = _CashPeriodFilter.today),
+                                ),
+                                const SizedBox(width: 6),
+                                ChoiceChip(
+                                  label: const Text('Bulan Ini'),
+                                  selected:
+                                      _cashPeriod == _CashPeriodFilter.month,
+                                  onSelected: (_) => setState(() =>
+                                      _cashPeriod = _CashPeriodFilter.month),
+                                ),
+                                const SizedBox(width: 6),
+                                ChoiceChip(
+                                  label: const Text('Semua'),
+                                  selected:
+                                      _cashPeriod == _CashPeriodFilter.all,
+                                  onSelected: (_) => setState(() =>
+                                      _cashPeriod = _CashPeriodFilter.all),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Export Buku Kas CSV',
+                          onPressed: () =>
+                              _shareCashFlowCsv(state, filteredCashList),
+                          icon: const Icon(Icons.share_outlined),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _MetricCard(
+                            label: 'Total Kas Masuk',
+                            value: AppFormatters.rupiah(
+                                cashFlowSummary.totalCashIn),
+                            sub:
+                                'Manual: ${AppFormatters.rupiah(cashFlowSummary.totalManualIncome)}',
+                            color: Colors.green.shade700,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _MetricCard(
+                            label: 'Total Kas Keluar',
+                            value: AppFormatters.rupiah(
+                                cashFlowSummary.totalCashOut),
+                            sub:
+                                'Manual: ${AppFormatters.rupiah(cashFlowSummary.totalManualExpense)}',
+                            color: Colors.red.shade600,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _LedgerRow(
+                              'Saldo Kas Laci (Tunai)',
+                              AppFormatters.rupiah(
+                                  cashFlowSummary.netCashDrawerFlow),
+                              bold: true,
+                            ),
+                            _LedgerRow(
+                              'Saldo Non-Tunai (QRIS/Bank)',
+                              AppFormatters.rupiah(
+                                  cashFlowSummary.netNonCashFlow),
+                            ),
+                            const Divider(height: 12),
+                            _LedgerRow(
+                              'Total Saldo Arus Kas',
+                              AppFormatters.rupiah(cashFlowSummary.netCashFlow),
+                              bold: true,
+                              color: cashFlowSummary.netCashFlow >= 0
+                                  ? theme.colorScheme.primary
+                                  : Colors.red,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<_CashTypeFilter>(
+                      segments: const [
+                        ButtonSegment(
+                          value: _CashTypeFilter.all,
+                          label: Text('Semua'),
+                        ),
+                        ButtonSegment(
+                          value: _CashTypeFilter.income,
+                          label: Text('Pemasukan'),
+                        ),
+                        ButtonSegment(
+                          value: _CashTypeFilter.expense,
+                          label: Text('Pengeluaran'),
+                        ),
+                      ],
+                      selected: {_cashTypeFilter},
+                      onSelectionChanged: (sel) =>
+                          setState(() => _cashTypeFilter = sel.first),
+                    ),
+                    const SizedBox(height: 10),
+                    if (filteredCashList.isEmpty)
+                      EmptyState(
+                        icon: Icons.account_balance_wallet_outlined,
+                        title: _searchQuery.isEmpty
+                            ? 'Belum ada catatan kas manual pada periode ini'
+                            : 'Catatan kas tidak ditemukan',
+                        subtitle:
+                            'Catat modal laci, pemasukan lain, belanja stok, atau biaya operasional di sini.',
+                      )
+                    else
+                      ...filteredCashList.map(
+                        (entry) => _CashEntryCard(
+                          entry: entry,
+                          onTap: () =>
+                              _openCashForm(state, existing: entry),
+                          onDelete: () => _deleteCashEntry(state, entry),
+                        ),
+                      ),
+                  ],
+                ),
+
+                // 4. HUTANG
                 ListView(
                   padding: const EdgeInsets.all(14),
                   children: [
@@ -593,7 +935,7 @@ class _LaporanScreenState extends State<LaporanScreen>
                   ],
                 ),
 
-                // 4. PRODUK
+                // 5. PRODUK
                 ListView(
                   padding: const EdgeInsets.all(14),
                   children: [
@@ -638,6 +980,101 @@ class _LaporanScreenState extends State<LaporanScreen>
                 ),
               ],
             ),
+    );
+  }
+}
+
+class _CashEntryCard extends StatelessWidget {
+  const _CashEntryCard({
+    required this.entry,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  final CashEntry entry;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isIn = entry.isIncome;
+    final color = isIn ? Colors.green.shade700 : Colors.red.shade600;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Card(
+        child: ListTile(
+          onTap: onTap,
+          leading: CircleAvatar(
+            backgroundColor: color.withValues(alpha: 0.12),
+            child: Icon(
+              isIn ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
+              color: color,
+              size: 20,
+            ),
+          ),
+          title: Text(
+            entry.description,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 2),
+              Wrap(
+                spacing: 6,
+                runSpacing: 2,
+                children: [
+                  Text(
+                    entry.category,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  Text(
+                    '• ${entry.paymentChannel == CashPaymentChannel.cash ? 'Tunai' : 'Transfer'}',
+                    style: theme.textTheme.labelSmall,
+                  ),
+                  Text(
+                    entry.affectsProfit ? '• Laba Rugi' : '• Mutasi/Modal',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                '${AppFormatters.dateTimeShortFromIso(entry.date)}'
+                '${entry.recordedBy.isNotEmpty ? ' • ${entry.recordedBy}' : ''}'
+                '${entry.referenceNo != null ? ' • Ref: ${entry.referenceNo}' : ''}',
+                style: theme.textTheme.labelSmall,
+              ),
+            ],
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '${isIn ? '+' : '-'}${AppFormatters.rupiah(entry.amount)}',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: color,
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.delete_outline,
+                    size: 18, color: Colors.red),
+                tooltip: 'Hapus',
+                onPressed: onDelete,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

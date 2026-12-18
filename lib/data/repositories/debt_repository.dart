@@ -44,6 +44,25 @@ class DebtRepository {
     return rows.map(DebtPaymentRecord.fromMap).toList();
   }
 
+  Future<List<DebtPaymentRecord>> getAllDebtPayments({
+    String? localDate,
+    String? localDatePrefix,
+  }) async {
+    final db = await AppDatabase.instance;
+    final rows = await db.query('debt_payments', orderBy: 'date DESC');
+    final all = rows.map(DebtPaymentRecord.fromMap).toList();
+    if (localDate == null && localDatePrefix == null) return all;
+
+    return all.where((p) {
+      final parsed = DateTime.tryParse(p.date)?.toLocal();
+      final dayKey = parsed != null
+          ? AppFormatters.localDayKey(parsed)
+          : (p.date.length >= 10 ? p.date.substring(0, 10) : p.date);
+      if (localDate != null) return dayKey == localDate;
+      return dayKey.startsWith(localDatePrefix!);
+    }).toList();
+  }
+
   Future<void> checkOverdueDebts() async {
     final db = await AppDatabase.instance;
     final todayKey = AppFormatters.localDayKey(DateTime.now());

@@ -5,7 +5,7 @@ class AppDatabase {
   AppDatabase._();
 
   static const String dbName = 'kasir_umkm_mobile.db';
-  static const int dbVersion = 2;
+  static const int dbVersion = 3;
 
   static Database? _instance;
 
@@ -24,24 +24,30 @@ class AppDatabase {
       onCreate: (db, version) async {
         await _createSchemaV1(db);
         await _migrateToV2(db);
+        await _migrateToV3(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await _migrateToV2(db);
+        }
+        if (oldVersion < 3) {
+          await _migrateToV3(db);
         }
       },
     );
     return _instance!;
   }
 
-  /// Safe, non-destructive v1 -> v2 migration adding RBAC users, audit logs,
-  /// and search indexes for customer & product names in reports.
+  /// Safe, non-destructive migration helper covering v1 -> v2 -> v3.
   static Future<void> migrateForTesting(
     Database db, {
     required int oldVersion,
   }) async {
     if (oldVersion < 2) {
       await _migrateToV2(db);
+    }
+    if (oldVersion < 3) {
+      await _migrateToV3(db);
     }
   }
 
@@ -84,6 +90,46 @@ class AppDatabase {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_tx_items_productName ON transaction_items(productName)',
     );
+  }
+
+  /// Safe, non-destructive v3 migration adding structured `cash_entries`
+  /// (Pemasukan & Pengeluaran Kas) and importing existing `operational_costs`.
+  static Future<void> _migrateToV3(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cash_entries (
+        id TEXT PRIMARY KEY,
+        date TEXT NOT NULL,
+        localDate TEXT NOT NULL,
+        type TEXT NOT NULL,
+        category TEXT NOT NULL,
+        description TEXT NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        paymentChannel TEXT NOT NULL DEFAULT 'CASH',
+        affectsProfit INTEGER NOT NULL DEFAULT 1,
+        referenceNo TEXT,
+        recordedBy TEXT NOT NULL DEFAULT '',
+        notes TEXT,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_cash_localDate ON cash_entries(localDate)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_cash_type ON cash_entries(type)',
+    );
+    await db.execute('''
+      INSERT OR IGNORE INTO cash_entries (
+        id, date, localDate, type, category, description, amount,
+        paymentChannel, affectsProfit, referenceNo, recordedBy, notes,
+        createdAt, updatedAt
+      )
+      SELECT
+        id, date, localDate, 'EXPENSE', 'Biaya Operasional', description,
+        amount, 'CASH', 1, NULL, 'Migrasi', NULL, createdAt, createdAt
+      FROM operational_costs
+    ''');
   }
 
   static Future<void> _createSchemaV1(Database db) async {

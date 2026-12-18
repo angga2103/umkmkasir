@@ -84,4 +84,14 @@ class ReceiptFormatter {
         '${dt.hour.toString().padLeft(2, '0')}:'
         '${dt.minute.toString().padLeft(2, '0')}';
   }
+
+  static String formatDateCompact(String isoDate) {
+    final dt = (DateTime.tryParse(isoDate) ?? DateTime.now()).toLocal();
+    final yy = (dt.year % 100).toString().padLeft(2, '0');
+    return '${dt.day.toString().padLeft(2, '0')}/'
+        '${dt.month.toString().padLeft(2, '0')}/'
+        '$yy '
+        '${dt.hour.toString().padLeft(2, '0')}:'
+        '${dt.minute.toString().padLeft(2, '0')}';
+  }
 }

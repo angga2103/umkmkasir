@@ -14,7 +14,7 @@ class AppDeveloperConfig {
   AppDeveloperConfig._();
 
   static const String appName = 'Kasir UMKM Cepat';
-  static const String appVersion = '1.1.0';
+  static const String appVersion = '1.2.0';
   static const String developerNames = 'Mas Angga / Mas Ansor';
   static const String developerRole = 'Developer Aplikasi Kasir UMKM Cepat.';
   static const String whatsappDisplay = '081775700114';
