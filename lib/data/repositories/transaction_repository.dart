@@ -8,6 +8,7 @@ import '../../domain/models/product.dart';
 import '../../domain/models/transaction.dart';
 import '../../domain/services/cart_calculator.dart';
 import '../../domain/services/return_calculator.dart';
+import 'debt_repository.dart';
 import '../database/app_database.dart';
 
 class ReturnRequestItem {
@@ -214,14 +215,10 @@ class TransactionRepository {
           updatedAt: nowIso,
         );
         await txn.insert('debts', debt.toMap());
-        await txn.update(
-          'customers',
-          {
-            'totalDebt': freshCust.totalDebt + totals.total,
-            'updatedAt': nowIso,
-          },
-          where: 'id = ?',
-          whereArgs: [freshCust.id],
+        await DebtRepository.recalculateCustomerDebtInTxn(
+          txn,
+          freshCust.id,
+          nowIso,
         );
       }
 
@@ -397,24 +394,11 @@ class TransactionRepository {
               whereArgs: [debt.id],
             );
 
-            final custRows = await txn.query(
-              'customers',
-              where: 'id = ?',
-              whereArgs: [original.customerId],
+            await DebtRepository.recalculateCustomerDebtInTxn(
+              txn,
+              original.customerId!,
+              nowIso,
             );
-            if (custRows.isNotEmpty) {
-              final curTotalDebt =
-                  (custRows.first['totalDebt'] as num?)?.round() ?? 0;
-              await txn.update(
-                'customers',
-                {
-                  'totalDebt': (curTotalDebt - reduction).clamp(0, curTotalDebt),
-                  'updatedAt': nowIso,
-                },
-                where: 'id = ?',
-                whereArgs: [original.customerId],
-              );
-            }
           }
         }
       }

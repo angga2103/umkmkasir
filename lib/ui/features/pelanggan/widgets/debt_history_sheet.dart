@@ -27,6 +27,7 @@ class _DebtHistorySheetState extends State<DebtHistorySheet> {
   bool _loading = true;
   List<DebtRecord> _debts = const [];
   final Map<String, TransactionRecord> _txMap = {};
+  final Map<String, List<DebtPaymentRecord>> _paymentsMap = {};
 
   @override
   void initState() {
@@ -37,18 +38,128 @@ class _DebtHistorySheetState extends State<DebtHistorySheet> {
   Future<void> _load() async {
     final debts =
         await widget.appState.debtRepo.getDebtsByCustomer(widget.customer.id);
+    final paymentsMap = <String, List<DebtPaymentRecord>>{};
     for (final d in debts) {
       if (d.transactionId != null && d.transactionId!.isNotEmpty) {
         final tx =
             await widget.appState.transactionRepo.getTransaction(d.transactionId!);
         if (tx != null) _txMap[d.transactionId!] = tx;
       }
+      paymentsMap[d.id] = await widget.appState.debtRepo.getDebtPayments(d.id);
     }
     if (!mounted) return;
     setState(() {
       _debts = debts;
+      _paymentsMap
+        ..clear()
+        ..addAll(paymentsMap);
       _loading = false;
     });
+  }
+
+  Future<void> _payDebtDialog(DebtRecord debt) async {
+    final amtCtrl = TextEditingController(text: '${debt.remainingAmount}');
+    final notesCtrl = TextEditingController();
+    var busy = false;
+
+    final chips = <int>{
+      debt.remainingAmount,
+      debt.remainingAmount ~/ 2,
+      50000,
+    }.where((v) => v > 0 && v <= debt.remainingAmount).toList()
+      ..sort((a, b) => b.compareTo(a));
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Bayar / Cicil Hutang'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '${debt.customerName}\nSisa: ${AppFormatters.rupiah(debt.remainingAmount)}',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Jumlah Bayar'),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  children: chips
+                      .map(
+                        (v) => ActionChip(
+                          label: Text(AppFormatters.rupiah(v),
+                              style: const TextStyle(fontSize: 12)),
+                          onPressed: () => amtCtrl.text = '$v',
+                        ),
+                      )
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  decoration:
+                      const InputDecoration(labelText: 'Catatan (Opsional)'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final amt = int.tryParse(amtCtrl.text) ?? 0;
+                      if (amt <= 0 || amt > debt.remainingAmount) {
+                        SnackbarHelper.showError(
+                          ctx,
+                          'Nominal harus antara 1 dan ${AppFormatters.rupiah(debt.remainingAmount)}',
+                        );
+                        return;
+                      }
+                      setDialogState(() => busy = true);
+                      try {
+                        await widget.appState.debtRepo.payDebt(
+                          debtId: debt.id,
+                          amount: amt,
+                          notes: notesCtrl.text.trim(),
+                        );
+                        widget.appState.notifyDataChanged();
+                        await _load();
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) {
+                          SnackbarHelper.showSuccess(
+                            context,
+                            'Pembayaran ${AppFormatters.rupiah(amt)} dicatat',
+                          );
+                        }
+                      } catch (e) {
+                        if (ctx.mounted) {
+                          SnackbarHelper.showError(ctx, e.toString());
+                        }
+                      } finally {
+                        if (ctx.mounted) setDialogState(() => busy = false);
+                      }
+                    },
+              child: Text(busy ? 'Memproses...' : 'Konfirmasi'),
+            ),
+          ],
+        ),
+      ),
+    );
+    amtCtrl.dispose();
+    notesCtrl.dispose();
   }
 
   Future<void> _sendWhatsApp() async {
@@ -86,14 +197,15 @@ class _DebtHistorySheetState extends State<DebtHistorySheet> {
   @override
   Widget build(BuildContext context) {
     final activeDebts =
-        _debts.where((d) => d.status != DebtStatus.paid).toList();
+        _debts.where((d) => d.status != DebtStatus.paid && d.remainingAmount > 0).toList();
     final totalActive =
         activeDebts.fold<int>(0, (sum, d) => sum + d.remainingAmount);
+    final totalPaid = _debts.fold<int>(0, (sum, d) => sum + d.paidAmount);
     final hasPhone = widget.customer.phone.trim().isNotEmpty;
 
     return SafeArea(
       child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.8,
+        height: MediaQuery.of(context).size.height * 0.82,
         child: Column(
           children: [
             Padding(
@@ -111,13 +223,37 @@ class _DebtHistorySheetState extends State<DebtHistorySheet> {
                             fontWeight: FontWeight.w800,
                           ),
                         ),
-                        Text(
-                          'Total Hutang Aktif: ${AppFormatters.rupiah(totalActive)}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: Theme.of(context).colorScheme.primary,
+                        if (totalActive > 0) ...[
+                          Text(
+                            'Sisa Hutang Aktif: ${AppFormatters.rupiah(totalActive)}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Colors.orange.shade800,
+                            ),
                           ),
-                        ),
+                          if (totalPaid > 0)
+                            Text(
+                              'Total sudah dicicil/dibayar: ${AppFormatters.rupiah(totalPaid)}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.blue.shade700,
+                              ),
+                            ),
+                        ] else if (_debts.isNotEmpty) ...[
+                          Text(
+                            'Semua Hutang Telah Lunas ✓ (Total dibayar: ${AppFormatters.rupiah(totalPaid)})',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: Colors.green.shade700,
+                            ),
+                          ),
+                        ] else ...[
+                          Text(
+                            'Belum memiliki riwayat hutang',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -140,9 +276,26 @@ class _DebtHistorySheetState extends State<DebtHistorySheet> {
                               const SizedBox(height: 10),
                           itemBuilder: (_, idx) {
                             final d = _debts[idx];
+                            final isPaid = d.status == DebtStatus.paid ||
+                                d.remainingAmount <= 0;
+                            final isPartial = !isPaid && d.paidAmount > 0;
+                            final statusColor = isPaid
+                                ? Colors.green.shade700
+                                : (d.status == DebtStatus.overdue
+                                    ? Colors.red.shade700
+                                    : (isPartial
+                                        ? Colors.blue.shade700
+                                        : Colors.orange.shade800));
+                            final statusLabel = isPaid
+                                ? 'Lunas ✓'
+                                : (d.status == DebtStatus.overdue
+                                    ? 'Jatuh Tempo'
+                                    : (isPartial ? 'Cicilan' : 'Belum Lunas'));
+
                             final tx = d.transactionId != null
                                 ? _txMap[d.transactionId!]
                                 : null;
+                            final payments = _paymentsMap[d.id] ?? const [];
                             final invNo = AppFormatters.generateInvoiceNumber(
                               d.transactionId?.isNotEmpty == true
                                   ? d.transactionId!
@@ -165,12 +318,23 @@ class _DebtHistorySheetState extends State<DebtHistorySheet> {
                                             fontWeight: FontWeight.w800,
                                           ),
                                         ),
-                                        Chip(
-                                          label: Text(
-                                            d.status.label,
-                                            style: const TextStyle(fontSize: 11),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 10, vertical: 3),
+                                          decoration: BoxDecoration(
+                                            color: statusColor.withValues(
+                                                alpha: 0.14),
+                                            borderRadius:
+                                                BorderRadius.circular(14),
                                           ),
-                                          visualDensity: VisualDensity.compact,
+                                          child: Text(
+                                            statusLabel,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w800,
+                                              color: statusColor,
+                                            ),
+                                          ),
                                         ),
                                       ],
                                     ),
@@ -228,20 +392,81 @@ class _DebtHistorySheetState extends State<DebtHistorySheet> {
                                           MainAxisAlignment.spaceBetween,
                                       children: [
                                         Text(
-                                          'Sisa: ${AppFormatters.rupiah(d.remainingAmount)}',
-                                          style: const TextStyle(
+                                          isPaid
+                                              ? 'Sisa: Rp 0 (Telah Lunas)'
+                                              : 'Sisa: ${AppFormatters.rupiah(d.remainingAmount)}',
+                                          style: TextStyle(
                                             fontWeight: FontWeight.w800,
+                                            color: statusColor,
                                           ),
                                         ),
-                                        if (d.paidAmount > 0)
-                                          Text(
-                                            'Dibayar: ${AppFormatters.rupiah(d.paidAmount)}',
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodySmall,
-                                          ),
+                                        Text(
+                                          'Total: ${AppFormatters.rupiah(d.amount)}',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall,
+                                        ),
                                       ],
                                     ),
+                                    if (d.paidAmount > 0)
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Text(
+                                          'Sudah Dibayar: ${AppFormatters.rupiah(d.paidAmount)}',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: Colors.green.shade700,
+                                          ),
+                                        ),
+                                      ),
+                                    if (payments.isNotEmpty) ...[
+                                      const Divider(height: 14),
+                                      const Text(
+                                        'Riwayat Cicilan:',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      ...payments.map(
+                                        (p) => Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.spaceBetween,
+                                          children: [
+                                            Text(
+                                              AppFormatters
+                                                  .dateTimeShortFromIso(p.date),
+                                              style:
+                                                  const TextStyle(fontSize: 12),
+                                            ),
+                                            Text(
+                                              '+${AppFormatters.rupiah(p.amount)}',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w700,
+                                                color: Colors.green.shade700,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ],
+                                    if (!isPaid) ...[
+                                      const SizedBox(height: 8),
+                                      Align(
+                                        alignment: Alignment.centerRight,
+                                        child: FilledButton.tonalIcon(
+                                          onPressed: () => _payDebtDialog(d),
+                                          icon: const Icon(
+                                            Icons.payments_outlined,
+                                            size: 16,
+                                          ),
+                                          label: const Text('Bayar / Cicil'),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),

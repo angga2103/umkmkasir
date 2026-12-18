@@ -15,12 +15,15 @@ import '../../../domain/services/report_search.dart';
 import '../../core/app_state.dart';
 import '../../core/widgets/confirm_dialog.dart';
 import '../../core/widgets/empty_state.dart';
+import '../pelanggan/widgets/debt_history_sheet.dart';
 import 'widgets/cash_entry_form_sheet.dart';
 import 'widgets/transaction_detail_sheet.dart';
 
 enum _CashPeriodFilter { today, month, all }
 
 enum _CashTypeFilter { all, income, expense }
+
+enum _DebtReportFilter { all, active, paid }
 
 class LaporanScreen extends StatefulWidget {
   const LaporanScreen({super.key});
@@ -38,6 +41,7 @@ class _LaporanScreenState extends State<LaporanScreen>
 
   _CashPeriodFilter _cashPeriod = _CashPeriodFilter.month;
   _CashTypeFilter _cashTypeFilter = _CashTypeFilter.all;
+  _DebtReportFilter _debtFilter = _DebtReportFilter.all;
 
   bool _loading = true;
   int _lastRevision = -1;
@@ -247,8 +251,23 @@ class _LaporanScreenState extends State<LaporanScreen>
       _searchQuery,
     );
     final activeDebts = filteredAllDebts.where((d) => d.isActive).toList();
+    final paidDebts = filteredAllDebts
+        .where((d) => d.status == DebtStatus.paid || d.remainingAmount <= 0)
+        .toList();
+    final visibleDebts = switch (_debtFilter) {
+      _DebtReportFilter.all => filteredAllDebts,
+      _DebtReportFilter.active => activeDebts,
+      _DebtReportFilter.paid => paidDebts,
+    };
     final totalActiveDebt =
         activeDebts.fold<int>(0, (s, d) => s + d.remainingAmount);
+    final totalPaidDebt =
+        filteredAllDebts.fold<int>(0, (s, d) => s + d.paidAmount);
+    final debtByTxId = <String, DebtRecord>{
+      for (final d in _allDebts)
+        if (d.transactionId != null && d.transactionId!.isNotEmpty)
+          d.transactionId!: d,
+    };
 
     // Synchronized Cash Flow tab computations
     final List<TransactionRecord> periodTxs;
@@ -462,20 +481,25 @@ class _LaporanScreenState extends State<LaporanScreen>
                       )
                     else
                       ...filteredTodayTxs.map(
-                        (tx) => _TransactionListCard(
-                          tx: tx,
-                          onTap: () {
-                            showModalBottomSheet<void>(
-                              context: context,
-                              isScrollControlled: true,
-                              showDragHandle: true,
-                              builder: (_) => TransactionDetailSheet(
-                                transaction: tx,
-                                appState: state,
-                              ),
-                            );
-                          },
-                        ),
+                        (tx) {
+                          final linkedDebt = debtByTxId[tx.id];
+                          return _TransactionListCard(
+                            tx: tx,
+                            linkedDebt: linkedDebt,
+                            onTap: () {
+                              showModalBottomSheet<void>(
+                                context: context,
+                                isScrollControlled: true,
+                                showDragHandle: true,
+                                builder: (_) => TransactionDetailSheet(
+                                  transaction: tx,
+                                  appState: state,
+                                  linkedDebt: linkedDebt,
+                                ),
+                              );
+                            },
+                          );
+                        },
                       ),
                   ],
                 ),
@@ -677,20 +701,25 @@ class _LaporanScreenState extends State<LaporanScreen>
                       ),
                       const SizedBox(height: 8),
                       ...filteredMonthTxs.map(
-                        (tx) => _TransactionListCard(
-                          tx: tx,
-                          onTap: () {
-                            showModalBottomSheet<void>(
-                              context: context,
-                              isScrollControlled: true,
-                              showDragHandle: true,
-                              builder: (_) => TransactionDetailSheet(
-                                transaction: tx,
-                                appState: state,
-                              ),
-                            );
-                          },
-                        ),
+                        (tx) {
+                          final linkedDebt = debtByTxId[tx.id];
+                          return _TransactionListCard(
+                            tx: tx,
+                            linkedDebt: linkedDebt,
+                            onTap: () {
+                              showModalBottomSheet<void>(
+                                context: context,
+                                isScrollControlled: true,
+                                showDragHandle: true,
+                                builder: (_) => TransactionDetailSheet(
+                                  transaction: tx,
+                                  appState: state,
+                                  linkedDebt: linkedDebt,
+                                ),
+                              );
+                            },
+                          );
+                        },
                       ),
                     ],
                   ],
@@ -879,17 +908,55 @@ class _LaporanScreenState extends State<LaporanScreen>
                   padding: const EdgeInsets.all(14),
                   children: [
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Total Aktif: ${AppFormatters.rupiah(totalActiveDebt)}',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w800, color: Colors.orange),
+                        Expanded(
+                          child: _MetricCard(
+                            label: 'Sisa Belum Lunas',
+                            value: AppFormatters.rupiah(totalActiveDebt),
+                            sub: '${activeDebts.length} catatan aktif',
+                            color: Colors.orange.shade800,
+                          ),
                         ),
-                        OutlinedButton.icon(
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _MetricCard(
+                            label: 'Total Sudah Dibayar',
+                            value: AppFormatters.rupiah(totalPaidDebt),
+                            sub: '${paidDebts.length} catatan lunas',
+                            color: Colors.green.shade700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SegmentedButton<_DebtReportFilter>(
+                            segments: const [
+                              ButtonSegment(
+                                value: _DebtReportFilter.all,
+                                label: Text('Semua'),
+                              ),
+                              ButtonSegment(
+                                value: _DebtReportFilter.active,
+                                label: Text('Belum Lunas'),
+                              ),
+                              ButtonSegment(
+                                value: _DebtReportFilter.paid,
+                                label: Text('Lunas'),
+                              ),
+                            ],
+                            selected: {_debtFilter},
+                            onSelectionChanged: (sel) =>
+                                setState(() => _debtFilter = sel.first),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Export CSV Hutang',
                           onPressed: () async {
                             final file = await state.backupRepo
-                                .exportDebtsCsv(filteredAllDebts);
+                                .exportDebtsCsv(visibleDebts);
                             await SharePlus.instance.share(
                               ShareParams(
                                 files: [XFile(file.path)],
@@ -897,40 +964,90 @@ class _LaporanScreenState extends State<LaporanScreen>
                               ),
                             );
                           },
-                          icon: const Icon(Icons.share_outlined, size: 16),
-                          label: const Text('Export CSV'),
+                          icon: const Icon(Icons.share_outlined),
                         ),
                       ],
                     ),
                     const SizedBox(height: 10),
-                    if (activeDebts.isEmpty)
+                    if (visibleDebts.isEmpty)
                       EmptyState(
                         icon: Icons.credit_card_off_outlined,
                         title: _searchQuery.isEmpty
-                            ? 'Tidak ada hutang aktif'
+                            ? 'Tidak ada data hutang'
                             : 'Tidak ada hutang yang cocok',
                       )
                     else
-                      ...activeDebts.map(
-                        (d) => Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Card(
-                            child: ListTile(
-                              title: Text(d.customerName,
+                      ...visibleDebts.map(
+                        (d) {
+                          final isPaid = d.status == DebtStatus.paid ||
+                              d.remainingAmount <= 0;
+                          final isPartial = !isPaid && d.paidAmount > 0;
+                          final badgeColor = isPaid
+                              ? Colors.green.shade700
+                              : (d.status == DebtStatus.overdue
+                                  ? Colors.red.shade700
+                                  : (isPartial
+                                      ? Colors.blue.shade700
+                                      : Colors.orange.shade800));
+                          final badgeText = isPaid
+                              ? 'Lunas'
+                              : (d.status == DebtStatus.overdue
+                                  ? 'Jatuh Tempo'
+                                  : (isPartial ? 'Cicilan' : 'Aktif'));
+                          final invSuffix = d.transactionId != null
+                              ? ' • ${AppFormatters.generateInvoiceNumber(d.transactionId!)}'
+                              : '';
+
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Card(
+                              child: ListTile(
+                                onTap: () async {
+                                  final cust = await state.customerRepo
+                                      .getCustomer(d.customerId);
+                                  if (!context.mounted || cust == null) return;
+                                  showModalBottomSheet<void>(
+                                    context: context,
+                                    isScrollControlled: true,
+                                    showDragHandle: true,
+                                    builder: (_) => DebtHistorySheet(
+                                      customer: cust,
+                                      appState: state,
+                                    ),
+                                  );
+                                },
+                                title: Text(
+                                  d.customerName,
                                   style: const TextStyle(
-                                      fontWeight: FontWeight.w700)),
-                              subtitle: Text(
-                                'Sisa: ${AppFormatters.rupiah(d.remainingAmount)} '
-                                'dari ${AppFormatters.rupiah(d.amount)}'
-                                '${d.transactionId != null ? ' • ${AppFormatters.generateInvoiceNumber(d.transactionId!)}' : ''}',
-                              ),
-                              trailing: Chip(
-                                label: Text(d.status.label,
-                                    style: const TextStyle(fontSize: 11)),
+                                      fontWeight: FontWeight.w700),
+                                ),
+                                subtitle: Text(
+                                  isPaid
+                                      ? 'Telah Lunas (Total ${AppFormatters.rupiah(d.amount)} • Dibayar ${AppFormatters.rupiah(d.paidAmount)})$invSuffix'
+                                      : isPartial
+                                          ? 'Sisa: ${AppFormatters.rupiah(d.remainingAmount)} • Sudah Cicil: ${AppFormatters.rupiah(d.paidAmount)} (Total ${AppFormatters.rupiah(d.amount)})$invSuffix'
+                                          : 'Sisa: ${AppFormatters.rupiah(d.remainingAmount)} dari ${AppFormatters.rupiah(d.amount)}$invSuffix',
+                                ),
+                                trailing: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: badgeColor.withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    badgeText,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: badgeColor,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                        ),
+                          );
+                        },
                       ),
                   ],
                 ),
@@ -1080,14 +1197,26 @@ class _CashEntryCard extends StatelessWidget {
 }
 
 class _TransactionListCard extends StatelessWidget {
-  const _TransactionListCard({required this.tx, required this.onTap});
+  const _TransactionListCard({
+    required this.tx,
+    required this.onTap,
+    this.linkedDebt,
+  });
 
   final TransactionRecord tx;
   final VoidCallback onTap;
+  final DebtRecord? linkedDebt;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final debt = linkedDebt;
+    final showDebtSync =
+        tx.paymentMethod == PaymentMethod.debt && !tx.isReturn && debt != null;
+    final debtPaidOff = showDebtSync &&
+        (debt.status == DebtStatus.paid || debt.remainingAmount <= 0);
+    final debtPartial = showDebtSync && !debtPaidOff && debt.paidAmount > 0;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Card(
@@ -1108,6 +1237,36 @@ class _TransactionListCard extends StatelessWidget {
                 tx.paymentMethod.label,
                 style: theme.textTheme.labelSmall,
               ),
+              if (showDebtSync) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: (debtPaidOff
+                            ? Colors.green.shade700
+                            : (debtPartial
+                                ? Colors.blue.shade700
+                                : Colors.orange.shade800))
+                        .withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    debtPaidOff
+                        ? 'LUNAS'
+                        : (debtPartial ? 'CICILAN' : 'BELUM LUNAS'),
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      color: debtPaidOff
+                          ? Colors.green.shade700
+                          : (debtPartial
+                              ? Colors.blue.shade700
+                              : Colors.orange.shade800),
+                    ),
+                  ),
+                ),
+              ],
               if (tx.customerName != null && tx.customerName!.isNotEmpty) ...[
                 const SizedBox(width: 6),
                 Flexible(
@@ -1158,12 +1317,33 @@ class _TransactionListCard extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          trailing: Text(
-            AppFormatters.rupiah(tx.total),
-            style: TextStyle(
-              fontWeight: FontWeight.w800,
-              color: tx.isReturn ? Colors.red : null,
-            ),
+          trailing: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                AppFormatters.rupiah(tx.total),
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: tx.isReturn
+                      ? Colors.red
+                      : (debtPaidOff ? Colors.green.shade700 : null),
+                ),
+              ),
+              if (showDebtSync)
+                Text(
+                  debtPaidOff
+                      ? 'Lunas'
+                      : 'Sisa ${AppFormatters.rupiah(debt.remainingAmount)}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: debtPaidOff
+                        ? Colors.green.shade700
+                        : Colors.orange.shade800,
+                  ),
+                ),
+            ],
           ),
         ),
       ),

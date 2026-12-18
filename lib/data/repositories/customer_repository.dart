@@ -9,17 +9,40 @@ class CustomerRepository {
 
   Future<List<Customer>> getCustomers() async {
     final db = await AppDatabase.instance;
-    final rows =
-        await db.query('customers', orderBy: 'name COLLATE NOCASE ASC');
-    return rows.map(Customer.fromMap).toList();
+    final rows = await db.rawQuery('''
+      SELECT c.*,
+        COALESCE((
+          SELECT SUM(d.remainingAmount)
+          FROM debts d
+          WHERE d.customerId = c.id AND d.status != 'paid'
+        ), 0) AS syncedTotalDebt
+      FROM customers c
+      ORDER BY c.name COLLATE NOCASE ASC
+    ''');
+    return rows.map((row) {
+      final copy = Map<String, dynamic>.from(row);
+      copy['totalDebt'] = (copy['syncedTotalDebt'] as num?)?.round() ?? 0;
+      return Customer.fromMap(copy);
+    }).toList();
   }
 
   Future<Customer?> getCustomer(String id) async {
     final db = await AppDatabase.instance;
-    final rows =
-        await db.query('customers', where: 'id = ?', whereArgs: [id]);
+    final rows = await db.rawQuery('''
+      SELECT c.*,
+        COALESCE((
+          SELECT SUM(d.remainingAmount)
+          FROM debts d
+          WHERE d.customerId = c.id AND d.status != 'paid'
+        ), 0) AS syncedTotalDebt
+      FROM customers c
+      WHERE c.id = ?
+      LIMIT 1
+    ''', [id]);
     if (rows.isEmpty) return null;
-    return Customer.fromMap(rows.first);
+    final copy = Map<String, dynamic>.from(rows.first);
+    copy['totalDebt'] = (copy['syncedTotalDebt'] as num?)?.round() ?? 0;
+    return Customer.fromMap(copy);
   }
 
   Future<Customer> saveCustomer(Customer customer) async {

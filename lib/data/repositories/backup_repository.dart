@@ -19,6 +19,7 @@ import '../../domain/models/user_account.dart';
 import '../../services/security/backup_crypto_service.dart';
 import '../database/app_database.dart';
 import 'auth_repository.dart';
+import 'debt_repository.dart';
 
 class RestoreSummary {
   const RestoreSummary({
@@ -362,6 +363,19 @@ class BackupRepository {
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         debtsCount++;
+      }
+
+      final nowSync = DateTime.now().toIso8601String();
+      final custRows = await txn.query('customers', columns: ['id']);
+      for (final c in custRows) {
+        final cid = c['id']?.toString();
+        if (cid != null && cid.isNotEmpty) {
+          await DebtRepository.recalculateCustomerDebtInTxn(
+            txn,
+            cid,
+            nowSync,
+          );
+        }
       }
 
       for (final raw

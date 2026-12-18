@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/utils/snackbar_helper.dart';
 import '../../../../data/repositories/transaction_repository.dart';
+import '../../../../domain/models/debt.dart';
 import '../../../../domain/models/transaction.dart';
 import '../../../../domain/services/return_calculator.dart';
 import '../../../core/app_state.dart';
@@ -12,10 +13,12 @@ class TransactionDetailSheet extends StatefulWidget {
     super.key,
     required this.transaction,
     required this.appState,
+    this.linkedDebt,
   });
 
   final TransactionRecord transaction;
   final AppState appState;
+  final DebtRecord? linkedDebt;
 
   @override
   State<TransactionDetailSheet> createState() => _TransactionDetailSheetState();
@@ -25,9 +28,45 @@ class _TransactionDetailSheetState extends State<TransactionDetailSheet> {
   bool _showReturnForm = false;
   bool _loadingReturnables = false;
   bool _processing = false;
+  DebtRecord? _debt;
+  List<DebtPaymentRecord> _debtPayments = const [];
   List<ReturnableItemInfo> _returnables = const [];
   final Map<String, int> _returnQty = {};
   final Set<String> _selectedIds = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _debt = widget.linkedDebt;
+    if (widget.transaction.paymentMethod == PaymentMethod.debt &&
+        !widget.transaction.isReturn) {
+      _loadDebtInfo();
+    }
+  }
+
+  Future<void> _loadDebtInfo() async {
+    try {
+      final debt = _debt ??
+          await widget.appState.debtRepo
+              .getDebtByTransactionId(widget.transaction.id);
+      if (debt == null) return;
+      final freshCustDebts =
+          await widget.appState.debtRepo.getDebtsByCustomer(debt.customerId);
+      final latestDebt = freshCustDebts.firstWhere(
+        (d) => d.id == debt.id,
+        orElse: () => debt,
+      );
+      final payments =
+          await widget.appState.debtRepo.getDebtPayments(latestDebt.id);
+      if (!mounted) return;
+      setState(() {
+        _debt = latestDebt;
+        _debtPayments = payments;
+      });
+    } catch (_) {
+      // Keep provided linkedDebt snapshot if database is not initialized (e.g. unit tests)
+    }
+  }
 
   Future<void> _openReturnForm() async {
     setState(() => _loadingReturnables = true);
@@ -260,6 +299,15 @@ class _TransactionDetailSheetState extends State<TransactionDetailSheet> {
                                 AppFormatters.rupiah(tx.changeAmount ?? 0),
                               ),
                             ],
+                            if (tx.paymentMethod == PaymentMethod.debt &&
+                                !tx.isReturn &&
+                                _debt != null) ...[
+                              const Divider(height: 24),
+                              _DebtSyncStatusBox(
+                                debt: _debt!,
+                                payments: _debtPayments,
+                              ),
+                            ],
                           ],
                         )
                       : ListView(
@@ -424,6 +472,126 @@ class _InfoRow extends StatelessWidget {
               style: TextStyle(
                   color: Theme.of(context).colorScheme.onSurfaceVariant)),
           Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+}
+
+class _DebtSyncStatusBox extends StatelessWidget {
+  const _DebtSyncStatusBox({
+    required this.debt,
+    required this.payments,
+  });
+
+  final DebtRecord debt;
+  final List<DebtPaymentRecord> payments;
+
+  @override
+  Widget build(BuildContext context) {
+    final isPaid = debt.status == DebtStatus.paid || debt.remainingAmount <= 0;
+    final hasPartial = !isPaid && debt.paidAmount > 0;
+    final statusColor = isPaid
+        ? Colors.green.shade700
+        : (debt.status == DebtStatus.overdue
+            ? Colors.red.shade700
+            : (hasPartial ? Colors.blue.shade700 : Colors.orange.shade800));
+    final statusLabel = isPaid
+        ? 'TELAH LUNAS'
+        : (debt.status == DebtStatus.overdue
+            ? 'JATUH TEMPO'
+            : (hasPartial ? 'SEDANG DICICIL' : 'BELUM LUNAS'));
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: statusColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: statusColor.withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Status Hutang Pelanggan',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    color: statusColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _InfoRow('Total Hutang Awal', AppFormatters.rupiah(debt.amount)),
+          _InfoRow('Sudah Dibayar / Cicil',
+              AppFormatters.rupiah(debt.paidAmount)),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Sisa Hutang',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: statusColor,
+                ),
+              ),
+              Text(
+                isPaid
+                    ? 'Rp 0 (Lunas)'
+                    : AppFormatters.rupiah(debt.remainingAmount),
+                style: TextStyle(
+                  fontWeight: FontWeight.w900,
+                  color: statusColor,
+                ),
+              ),
+            ],
+          ),
+          if (payments.isNotEmpty) ...[
+            const Divider(height: 16),
+            const Text(
+              'Riwayat Cicilan:',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+            ),
+            const SizedBox(height: 4),
+            ...payments.map(
+              (p) => Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      AppFormatters.dateTimeShortFromIso(p.date),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    Text(
+                      '+${AppFormatters.rupiah(p.amount)}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.green.shade700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

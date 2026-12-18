@@ -1,3 +1,4 @@
+import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/utils/formatters.dart';
@@ -7,6 +8,39 @@ import '../database/app_database.dart';
 
 class DebtRepository {
   static const _uuid = Uuid();
+
+  /// Single source of truth: keeps `customers.totalDebt` synchronized with the
+  /// exact remaining balance across all unpaid `debts` rows for [customerId].
+  static Future<int> recalculateCustomerDebtInTxn(
+    DatabaseExecutor txn,
+    String customerId,
+    String updatedAtIso,
+  ) async {
+    final sumRows = await txn.rawQuery(
+      "SELECT COALESCE(SUM(remainingAmount), 0) AS total FROM debts WHERE customerId = ? AND status != 'paid'",
+      [customerId],
+    );
+    final exactTotal = (sumRows.first['total'] as num?)?.round() ?? 0;
+    await txn.update(
+      'customers',
+      {'totalDebt': exactTotal < 0 ? 0 : exactTotal, 'updatedAt': updatedAtIso},
+      where: 'id = ?',
+      whereArgs: [customerId],
+    );
+    return exactTotal;
+  }
+
+  Future<DebtRecord?> getDebtByTransactionId(String transactionId) async {
+    final db = await AppDatabase.instance;
+    final rows = await db.query(
+      'debts',
+      where: 'transactionId = ?',
+      whereArgs: [transactionId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return DebtRecord.fromMap(Map<String, dynamic>.from(rows.first));
+  }
 
   Future<List<DebtRecord>> getDebts() async {
     final db = await AppDatabase.instance;
@@ -128,12 +162,7 @@ class DebtRepository {
       );
 
       await txn.insert('debts', debt.toMap());
-      await txn.update(
-        'customers',
-        {'totalDebt': customer.totalDebt + amount, 'updatedAt': nowIso},
-        where: 'id = ?',
-        whereArgs: [customer.id],
-      );
+      await recalculateCustomerDebtInTxn(txn, customer.id, nowIso);
       return debt;
     });
   }
@@ -187,23 +216,7 @@ class DebtRepository {
         whereArgs: [debt.id],
       );
 
-      final custRows = await txn.query(
-        'customers',
-        where: 'id = ?',
-        whereArgs: [debt.customerId],
-      );
-      if (custRows.isNotEmpty) {
-        final curDebt = (custRows.first['totalDebt'] as num?)?.round() ?? 0;
-        await txn.update(
-          'customers',
-          {
-            'totalDebt': (curDebt - amount).clamp(0, curDebt),
-            'updatedAt': nowIso,
-          },
-          where: 'id = ?',
-          whereArgs: [debt.customerId],
-        );
-      }
+      await recalculateCustomerDebtInTxn(txn, debt.customerId, nowIso);
     });
   }
 }

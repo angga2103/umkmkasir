@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/snackbar_helper.dart';
 import '../../../domain/models/customer.dart';
+import '../../../domain/models/debt.dart';
 import '../../../services/whatsapp_service.dart';
 import '../../core/app_state.dart';
 import '../../core/widgets/confirm_dialog.dart';
@@ -24,6 +25,7 @@ class _PelangganScreenState extends State<PelangganScreen> {
   Timer? _debounce;
   String _query = '';
   List<Customer> _customers = const [];
+  Map<String, List<DebtRecord>> _debtsByCustomer = const {};
   bool _loading = true;
   int _lastRevision = -1;
 
@@ -45,10 +47,18 @@ class _PelangganScreenState extends State<PelangganScreen> {
   }
 
   Future<void> _loadData(AppState state) async {
-    final custs = await state.customerRepo.getCustomers();
+    final [custs, debts] = await Future.wait([
+      state.customerRepo.getCustomers(),
+      state.debtRepo.getDebts(),
+    ]);
+    final grouped = <String, List<DebtRecord>>{};
+    for (final d in (debts as List<DebtRecord>)) {
+      grouped.putIfAbsent(d.customerId, () => []).add(d);
+    }
     if (!mounted) return;
     setState(() {
-      _customers = custs;
+      _customers = custs as List<Customer>;
+      _debtsByCustomer = grouped;
       _loading = false;
     });
   }
@@ -250,64 +260,111 @@ class _PelangganScreenState extends State<PelangganScreen> {
                               const SizedBox(height: 8),
                           itemBuilder: (_, idx) {
                             final c = filtered[idx];
+                            final custDebts = _debtsByCustomer[c.id] ?? const [];
+                            final hasPaidHistory = custDebts.any(
+                              (d) =>
+                                  d.status == DebtStatus.paid ||
+                                  d.remainingAmount <= 0,
+                            );
+                            final totalPaidByCust = custDebts
+                                .where((d) => d.isActive)
+                                .fold<int>(0, (s, d) => s + d.paidAmount);
                             final ratio = c.debtLimit > 0
                                 ? (c.totalDebt / c.debtLimit).clamp(0.0, 1.0)
                                 : 0.0;
+
+                            void openHistory() {
+                              showModalBottomSheet<void>(
+                                context: context,
+                                isScrollControlled: true,
+                                showDragHandle: true,
+                                builder: (_) => DebtHistorySheet(
+                                  customer: c,
+                                  appState: state,
+                                ),
+                              );
+                            }
+
                             return Card(
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Wrap(
-                                            spacing: 8,
-                                            crossAxisAlignment:
-                                                WrapCrossAlignment.center,
-                                            children: [
-                                              Text(
-                                                c.name,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.w700,
-                                                  fontSize: 15,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(14),
+                                onTap: openHistory,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Wrap(
+                                              spacing: 8,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                Text(
+                                                  c.name,
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.w700,
+                                                    fontSize: 15,
+                                                  ),
+                                                ),
+                                                if (c.totalDebt > 0)
+                                                  ActionChip(
+                                                    label: Text(
+                                                      'Sisa ${AppFormatters.rupiah(c.totalDebt)}',
+                                                      style: const TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                    backgroundColor: Colors
+                                                        .orange.shade600,
+                                                    side: BorderSide.none,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    onPressed: openHistory,
+                                                  )
+                                                else if (hasPaidHistory)
+                                                  ActionChip(
+                                                    label: const Text(
+                                                      'Hutang Lunas ✓',
+                                                      style: TextStyle(
+                                                        color: Colors.white,
+                                                        fontSize: 11,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                      ),
+                                                    ),
+                                                    backgroundColor:
+                                                        Colors.green.shade600,
+                                                    side: BorderSide.none,
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    onPressed: openHistory,
+                                                  ),
+                                              ],
+                                            ),
+                                            if (c.totalDebt > 0 &&
+                                                totalPaidByCust > 0)
+                                              Padding(
+                                                padding: const EdgeInsets.only(
+                                                    top: 3),
+                                                child: Text(
+                                                  'Sudah dicicil: ${AppFormatters.rupiah(totalPaidByCust)}',
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w700,
+                                                    color:
+                                                        Colors.blue.shade700,
+                                                  ),
                                                 ),
                                               ),
-                                              if (c.totalDebt > 0)
-                                                ActionChip(
-                                                  label: Text(
-                                                    AppFormatters.rupiah(
-                                                        c.totalDebt),
-                                                    style: const TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 11,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                    ),
-                                                  ),
-                                                  backgroundColor:
-                                                      Colors.orange.shade600,
-                                                  side: BorderSide.none,
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                  onPressed: () {
-                                                    showModalBottomSheet<void>(
-                                                      context: context,
-                                                      isScrollControlled: true,
-                                                      showDragHandle: true,
-                                                      builder: (_) =>
-                                                          DebtHistorySheet(
-                                                        customer: c,
-                                                        appState: state,
-                                                      ),
-                                                    );
-                                                  },
-                                                ),
-                                            ],
-                                          ),
                                           if (c.phone.isNotEmpty)
                                             Padding(
                                               padding:
@@ -417,6 +474,7 @@ class _PelangganScreenState extends State<PelangganScreen> {
                                     ),
                                   ],
                                 ),
+                              ),
                               ),
                             );
                           },
